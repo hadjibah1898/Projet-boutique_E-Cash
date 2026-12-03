@@ -1,26 +1,7 @@
-
 /**
  * @file customerRoutes.js
  * @description Routes clients et encaissement des dettes.
  * @module Routes/Customer
- *
- * RÈGLES D'ENCAISSEMENT :
- *
- * ADMIN :
- * - Peut encaisser une dette sans session ouverte.
- *
- * MANAGER :
- * - Doit avoir sa propre session de caisse OPEN.
- * - Encaisse uniquement dans sa boutique.
- *
- * CASHIER :
- * - Doit avoir sa propre session de caisse OPEN.
- * - Encaisse uniquement dans sa boutique.
- *
- * SUPER_ADMIN :
- * - Ne peut pas encaisser une dette.
- *
- * ZÉRO SQL INLINE.
  */
 
 const router = require('express').Router();
@@ -28,133 +9,94 @@ const router = require('express').Router();
 const ctrl = require('../controllers/customerController');
 
 const {
-  protect,
-  requireRole
+    protect,
+    requireRole
 } = require('../middleware/authMiddleware');
 
 const {
-  checkDebtCollection
+    checkDebtCollection
 } = require('../middleware/cashSessionGuard');
 
-// ============================================
-// AUTHENTIFICATION OBLIGATOIRE
-// ============================================
+// =====================================================
+// 1. AUTHENTIFICATION ET ACCES ENTREPRISE
+// =====================================================
 
 router.use(protect);
 
-// ============================================
-// ROUTES FIXES
-// ============================================
+router.use(
+    requireRole('ADMIN', 'MANAGER', 'CASHIER')
+);
 
-// Récupérer tous les clients
+// =====================================================
+// 2. CONSULTATION DES CLIENTS
+// =====================================================
+
 router.get('/', ctrl.getAll);
 
-// Gestion des dettes
 router.get('/debts', ctrl.getDebts);
 
 router.get('/debt-history', ctrl.getDebtHistory);
 
 router.get('/debt-evolution', ctrl.getDebtEvolution);
 
-// Recherche des clients
 router.get('/search', ctrl.search);
 
-// ============================================
-// ROUTES PAR ENTREPRISE
-// ============================================
-
 router.get(
-  '/company/:companyId',
-  ctrl.getByCompany
+    '/company/:companyId',
+    ctrl.getByCompany
 );
 
-// ============================================
-// ENCAISSEMENT DES DETTES
-// ============================================
-
-/**
- * POST /api/clients/:customerId/pay-dette
- *
- * Étapes :
- *
- * 1. protect :
- *    Vérifie le JWT.
- *
- * 2. requireRole :
- *    Autorise ADMIN, MANAGER et CASHIER.
- *
- * 3. checkDebtCollection :
- *    ADMIN : session facultative.
- *    MANAGER : session OPEN obligatoire.
- *    CASHIER : session OPEN obligatoire.
- *
- * 4. ctrl.payDette :
- *    Exécute le remboursement.
- */
-router.post(
-  '/:customerId/pay-dette',
-
-  requireRole(
-    'ADMIN',
-    'MANAGER',
-    'CASHIER'
-  ),
-
-  checkDebtCollection,
-
-  ctrl.payDette
-);
-
-// ============================================
-// ROUTES STANDARD PAR IDENTIFIANT
-// ============================================
-
-// Détails d'un client
-router.get(
-  '/:customerId',
-  ctrl.getOne
-);
-
-// ============================================
-// CRÉATION D'UN CLIENT
-// ============================================
+// =====================================================
+// 3. ENCAISSEMENT DES DETTES
+// =====================================================
 
 router.post(
-  '/',
-  requireRole(
-    'SUPER_ADMIN',
-    'ADMIN',
-    'MANAGER',
-    'CASHIER'
-  ),
-  ctrl.create
+    '/:customerId/pay-dette',
+
+    requireRole('ADMIN', 'MANAGER', 'CASHIER'),
+
+    checkDebtCollection,
+
+    ctrl.payDette
 );
 
-// ============================================
-// MODIFICATION D'UN CLIENT
-// ============================================
+// =====================================================
+// 4. DETAILS D'UN CLIENT
+// =====================================================
+
+router.get(
+    '/:customerId',
+    ctrl.getOne
+);
+
+// =====================================================
+// 5. CREATION
+// =====================================================
+
+router.post(
+    '/',
+    requireRole('ADMIN', 'MANAGER', 'CASHIER'),
+    ctrl.create
+);
+
+// =====================================================
+// 6. MODIFICATION
+// =====================================================
 
 router.put(
-  '/:customerId',
-  requireRole(
-    'SUPER_ADMIN',
-    'ADMIN',
-    'MANAGER'
-  ),
-  ctrl.update
+    '/:customerId',
+    requireRole('ADMIN', 'MANAGER'),
+    ctrl.update
 );
 
-// ============================================
-// SUPPRESSION LOGIQUE D'UN CLIENT
-// ============================================
+// =====================================================
+// 7. DESACTIVATION LOGIQUE
+// =====================================================
 
 router.delete(
-  '/:customerId',
-  requireRole(
-    'SUPER_ADMIN',
-    'ADMIN'
-  ),
-  ctrl.remove
+    '/:customerId',
+    requireRole('ADMIN'),
+    ctrl.remove
 );
 
 module.exports = router;

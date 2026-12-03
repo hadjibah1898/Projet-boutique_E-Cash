@@ -1,6 +1,7 @@
+
 /**
  * @file boutiquesCompatController.js
- * @description Routes de compatibilité /api/boutiques (ancien frontend français).
+ * @description Compatibilite /api/boutiques.
  * @module Controllers/BoutiquesCompat
  */
 
@@ -8,218 +9,1096 @@ const StoreDAL = require('../dal/storeDAL');
 const UserStoreDAL = require('../dal/userStoreDAL');
 const asyncHandler = require('../middleware/asyncHandler');
 
-/** 'STORE' -> 'Centrale', 'SECONDARY' -> 'Secondaire'. */
-function mapStoreType(storeTypeCode) {
-  if (String(storeTypeCode || '').toUpperCase() === 'STORE') return 'Centrale';
-  return 'Secondaire';
+// =====================================================
+// 1. OUTILS INTERNES
+// =====================================================
+
+function createError(message, status = 400) {
+    const error = new Error(message);
+    error.status = status;
+    error.statusCode = status;
+    return error;
 }
 
-/** Mappe une ligne store (+ gérants) vers la forme legacy Mongo. */
-function mapStore(row, vendeurs = []) {
-  return {
-    _id: row.storeId,
-    storeId: row.storeId,
-    companyId: row.companyId,
-    nom: row.vcStoreName,
-    code: row.vcStoreCode,
-    type: mapStoreType(row.storeTypeCode),
-    adresse: row.vcAddress || '',
-    ville: row.vcCity || '',
-    telephone: row.vcPhoneNumber || '',
-    latitude: row.dcLatitude != null ? Number(row.dcLatitude) : null,
-    longitude: row.dcLongitude != null ? Number(row.dcLongitude) : null,
-    active: row.btEnabled === true || row.btEnabled === 1,
-    vendeurs,
-    createdAt: row.dtCreatedAt,
-    updatedAt: row.dtLastUpdated
-  };
+function requirePositiveInt(value, name) {
+    if (
+        (typeof value !== 'number' &&
+         typeof value !== 'string') ||
+        (typeof value === 'string' &&
+         !/^\d+$/.test(value.trim()))
+    ) {
+        throw createError(
+            `${name} doit être un entier positif.`
+        );
+    }
+
+    const parsed = Number(value);
+
+    if (
+        !Number.isInteger(parsed) ||
+        parsed <= 0 ||
+        parsed > 2147483647
+    ) {
+        throw createError(`${name} est invalide.`);
+    }
+
+    return parsed;
 }
 
-function resolveCompanyId(req) {
-  const role = String(req.user.roleCode || '').toUpperCase();
-  if (role === 'SUPER_ADMIN') return null;
-  if (req.user.companyId) return req.user.companyId;
-  
-  const err = new Error("Accès refusé : Aucune entreprise associée à votre compte.");
-  err.statusCode = 403;
-  throw err;
+function normalizeRole(roleCode) {
+    const code = String(roleCode || '')
+        .trim()
+        .toUpperCase();
+
+    return code === 'CAISSIER' ? 'CASHIER' : code;
 }
 
-async function assertStoreAccess(req, store) {
-  if (!store) return;
-  const role = String(req.user.roleCode || '').toUpperCase();
-  if (role === 'SUPER_ADMIN') return;
-  
-  if (!req.user.companyId || store.companyId !== req.user.companyId) {
-    const err = new Error('Boutique introuvable.');
-    err.statusCode = 404;
-    throw err;
-  }
+function normalizeBoolean(value) {
+    if (value === true || value === 1) {
+        return true;
+    }
+
+    if (value === false || value === 0) {
+        return false;
+    }
+
+    throw createError(
+        'Le statut de la boutique est invalide.'
+    );
 }
+
+function getBody(req) {
+    const body = req.body ?? {};
+
+    if (
+        typeof body !== 'object' ||
+        Array.isArray(body)
+    ) {
+        throw createError('Corps de requête invalide.');
+    }
+
+    return body;
+}
+
+function requireAllowedRole(req, ...roles) {
+    if (!req.user) {
+        throw createError(
+            'Authentification obligatoire.',
+            401
+        );
+    }
+
+    const roleCode = normalizeRole(req.user.roleCode);
+
+    if (!roles.map(normalizeRole).includes(roleCode)) {
+        throw createError(
+            'Vous ne disposez pas des autorisations nécessaires.',
+            403
+        );
+    }
+
+    return roleCode;
+}
+
+// =====================================================
+// 2. CONTEXTE AUTHENTIFIE
+// =====================================================
+
+function getContext(req) {
+    const roleCode = requireAllowedRole(
+        req,
+        'ADMIN',
+        'MANAGER',
+        'CASHIER'
+    );
+
+    const userId = requirePositiveInt(
+        req.user.userId,
+        'userId'
+    );
+
+    const companyId = Number(req.user.companyId);
+
+    if (
+        !Number.isInteger(companyId) ||
+        companyId <= 0 ||
+        companyId > 2147483647
+    ) {
+        throw createError(
+            'Aucune entreprise associée à votre compte.',
+            403
+        );
+    }
+
+    for (const source of [
+        req.body,
+        req.query,
+        req.params
+    ]) {
+        if (!source) continue;
+
+        for (const field of [
+            'companyId',
+            'entrepriseId'
+        ]) {
+            if (
+                !Object.prototype.hasOwnProperty.call(
+                    source,
+                    field
+                )
+            ) {
+                continue;
+            }
+
+            const requestedId = requirePositiveInt(
+                source[field],
+                field
+            );
+
+            if (requestedId !== companyId) {
+                throw createError(
+                    'Accès à une autre entreprise interdit.',
+                    403
+                );
+            }
+        }
+    }
+
+    return {
+        userId,
+        companyId,
+        roleCode
+    };
+}
+
+function getCurrentStoreId(req) {
+    const storeId = Number(req.user?.storeId);
+
+    if (
+        !Number.isInteger(storeId) ||
+        storeId <= 0 ||
+        storeId > 2147483647
+    ) {
+        throw createError(
+            'Aucune boutique autorisée dans votre session.',
+            403
+        );
+    }
+
+    return storeId;
+}
+
+function verifyEmployeeStore(req, context, storeId) {
+    if (
+        context.roleCode !== 'ADMIN' &&
+        getCurrentStoreId(req) !== storeId
+    ) {
+        throw createError(
+            'Vous ne pouvez accéder qu’à votre boutique.',
+            403
+        );
+    }
+}
+
+// =====================================================
+// 3. MAPPING VERS LE FRONTEND
+// =====================================================
+
+function mapStoreType(value) {
+    const code = String(value || '')
+        .trim()
+        .toUpperCase();
+
+    if (
+        code === 'STORE' ||
+        code === 'CENTRALE' ||
+        code === 'MAGASIN_PRINCIPAL'
+    ) {
+        return 'Centrale';
+    }
+
+    if (
+        code === 'SECONDARY' ||
+        code === 'SECONDAIRE'
+    ) {
+        return 'Secondaire';
+    }
+
+    return null;
+}
+
+function isStoreActive(row) {
+    const value = row.btEnabled ?? row.btActif;
+
+    return value === true || value === 1;
+}
+
+function mapStore(
+    row,
+    vendeurs = [],
+    vendeursDisponibles = true
+) {
+    if (!row) return null;
+
+    const storeId = row.storeId ?? row.boutiqueId;
+
+    return {
+        _id: storeId,
+
+        storeId,
+
+        companyId:
+            row.companyId ?? row.entrepriseId,
+
+        nom:
+            row.vcStoreName ?? row.vcNomBoutique,
+
+        code:
+            row.vcStoreCode ?? row.vcCodeBoutique,
+
+        type: mapStoreType(
+            row.storeTypeCode ??
+            row.vcCodeTypeBoutique
+        ),
+
+        adresse:
+            row.vcAddress ??
+            row.vcAdresse ??
+            '',
+
+        active: isStoreActive(row),
+
+        vendeurs,
+
+        vendeursDisponibles,
+
+        createdAt:
+            row.dtCreatedAt ??
+            row.dtCreation ??
+            null,
+
+        updatedAt:
+            row.dtLastUpdated ??
+            row.dtLastUpdate ??
+            null
+    };
+}
+
+function assertCompanyStore(store, companyId) {
+    if (!store) {
+        throw createError(
+            'Boutique introuvable.',
+            404
+        );
+    }
+
+    const storeCompanyId = Number(
+        store.companyId ?? store.entrepriseId
+    );
+
+    if (storeCompanyId !== companyId) {
+        throw createError(
+            'Boutique introuvable.',
+            404
+        );
+    }
+
+    return store;
+}
+
+async function findCompanyStore(storeId, context) {
+    const store = await StoreDAL.findById(
+        storeId,
+        context.companyId,
+        context.userId
+    );
+
+    assertCompanyStore(
+        store,
+        context.companyId
+    );
+
+    if (
+        context.roleCode !== 'ADMIN' &&
+        !isStoreActive(store)
+    ) {
+        throw createError(
+            'Cette boutique est désactivée.',
+            403
+        );
+    }
+
+    return store;
+}
+
+// =====================================================
+// 4. GESTION DES GERANTS
+// =====================================================
+
+async function getManagers(storeId, userId) {
+    const users = await UserStoreDAL.listUsers(
+        storeId,
+        userId,
+        true
+    );
+
+    return (users || [])
+        .filter(user => {
+            const roleCode = normalizeRole(
+                user.roleCode ?? user.vcCodeRole
+            );
+
+            return roleCode === 'MANAGER';
+        })
+        .map(user => ({
+            _id: user.userId,
+
+            userId: user.userId,
+
+            nom: (
+                `${user.vcFirstName || ''} ` +
+                `${user.vcLastName || ''}`
+            ).trim() || user.vcEmail || 'Gérant',
+
+            role: 'MANAGER',
+
+            roleCode: 'MANAGER'
+        }));
+}
+
+async function mapStoreWithManagers(row, context) {
+    assertCompanyStore(
+        row,
+        context.companyId
+    );
+
+    if (
+        context.roleCode !== 'ADMIN' ||
+        !isStoreActive(row)
+    ) {
+        return mapStore(row, [], false);
+    }
+
+    const storeId = requirePositiveInt(
+        row.storeId ?? row.boutiqueId,
+        'storeId'
+    );
+
+    const managers = await getManagers(
+        storeId,
+        context.userId
+    );
+
+    return mapStore(row, managers, true);
+}
+
+function parseManagers(body) {
+    if (
+        !Object.prototype.hasOwnProperty.call(
+            body,
+            'vendeurs'
+        )
+    ) {
+        return undefined;
+    }
+
+    if (!Array.isArray(body.vendeurs)) {
+        throw createError(
+            'La liste des gérants doit être un tableau.'
+        );
+    }
+
+    return [
+        ...new Set(
+            body.vendeurs.map((value, index) => {
+                const rawId =
+                    value !== null &&
+                    typeof value === 'object'
+                        ? value.userId ?? value._id
+                        : value;
+
+                return requirePositiveInt(
+                    rawId,
+                    `vendeurs[${index}]`
+                );
+            })
+        )
+    ];
+}
+
+// =====================================================
+// 5. VALIDATION DES DONNEES
+// =====================================================
 
 function validateAndNormalizeCode(rawCode) {
-  if (!rawCode || !String(rawCode).trim()) {
-    const err = new Error("Le code boutique est obligatoire.");
-    err.statusCode = 400;
-    throw err;
-  }
-  const code = String(rawCode).trim().toUpperCase();
-  if (code.length > 20) {
-    const err = new Error("Le code boutique ne doit pas dépasser 20 caractères.");
-    err.statusCode = 400;
-    throw err;
-  }
-  if (!/^[A-Z0-9\-_]+$/.test(code)) {
-    const err = new Error("Le code boutique ne peut contenir que des lettres, chiffres, tirets et underscores.");
-    err.statusCode = 400;
-    throw err;
-  }
-  return code;
+    if (
+        typeof rawCode !== 'string' ||
+        !rawCode.trim()
+    ) {
+        throw createError(
+            'Le code boutique est obligatoire.'
+        );
+    }
+
+    const code = rawCode.trim().toUpperCase();
+
+    if (code.length > 20) {
+        throw createError(
+            'Le code boutique ne doit pas dépasser 20 caractères.'
+        );
+    }
+
+    if (!/^[A-Z0-9_-]+$/.test(code)) {
+        throw createError(
+            'Le code boutique contient des caractères non autorisés.'
+        );
+    }
+
+    return code;
 }
+
+function validateStoreName(value) {
+    if (
+        typeof value !== 'string' ||
+        !value.trim()
+    ) {
+        throw createError(
+            'Le nom de la boutique est obligatoire.'
+        );
+    }
+
+    const name = value.trim();
+
+    if (name.length > 60) {
+        throw createError(
+            'Le nom ne doit pas dépasser 60 caractères.'
+        );
+    }
+
+    return name;
+}
+
+function validateAddress(value) {
+    // Une adresse vide permet d'effacer
+    // l'ancienne adresse.
+
+    if (value === null) {
+        return '';
+    }
+
+    if (typeof value !== 'string') {
+        throw createError('Adresse invalide.');
+    }
+
+    const address = value.trim();
+
+    if (address.length > 150) {
+        throw createError(
+            'L’adresse ne doit pas dépasser 150 caractères.'
+        );
+    }
+
+    return address;
+}
+
+function normalizeStoreType(value) {
+    const code = String(value || '')
+        .trim()
+        .toUpperCase();
+
+    if (
+        code === 'CENTRALE' ||
+        code === 'STORE' ||
+        code === 'MAGASIN_PRINCIPAL'
+    ) {
+        return 'STORE';
+    }
+
+    if (
+        code === 'SECONDAIRE' ||
+        code === 'SECONDARY'
+    ) {
+        return 'SECONDARY';
+    }
+
+    throw createError(
+        'Le type de boutique est invalide.'
+    );
+}
+
+function parseStatus(body) {
+    let status;
+
+    for (const field of [
+        'active',
+        'btEnabled',
+        'btActif'
+    ]) {
+        if (
+            !Object.prototype.hasOwnProperty.call(
+                body,
+                field
+            )
+        ) {
+            continue;
+        }
+
+        const value = normalizeBoolean(body[field]);
+
+        if (
+            status !== undefined &&
+            status !== value
+        ) {
+            throw createError(
+                'Les valeurs du statut sont contradictoires.'
+            );
+        }
+
+        status = value;
+    }
+
+    return status;
+}
+
+function parseStatusFilter(query) {
+    let status;
+
+    for (const field of [
+        'active',
+        'btEnabled',
+        'btActif'
+    ]) {
+        const value = query?.[field];
+
+        if (value === undefined) continue;
+
+        let parsed;
+
+        if (value === 'true' || value === '1') {
+            parsed = true;
+        } else if (
+            value === 'false' ||
+            value === '0'
+        ) {
+            parsed = false;
+        } else {
+            throw createError(
+                'Le filtre de statut est invalide.'
+            );
+        }
+
+        if (
+            status !== undefined &&
+            status !== parsed
+        ) {
+            throw createError(
+                'Les filtres de statut sont contradictoires.'
+            );
+        }
+
+        status = parsed;
+    }
+
+    return status ?? null;
+}
+
+function mapPayload(body, creation = false) {
+    const data = {};
+
+    const rawName =
+        body.nom ??
+        body.vcStoreName ??
+        body.vcNomBoutique;
+
+    const rawCode =
+        body.code ??
+        body.vcStoreCode ??
+        body.codeBoutique ??
+        body.vcCodeBoutique;
+
+    const rawType =
+        body.type ??
+        body.storeTypeCode ??
+        body.vcCodeTypeBoutique;
+
+    if (creation) {
+        data.vcStoreCode =
+            validateAndNormalizeCode(rawCode);
+
+        data.vcStoreName =
+            validateStoreName(rawName);
+
+        data.storeTypeCode =
+            normalizeStoreType(rawType ?? 'Secondaire');
+
+    } else if (rawName !== undefined) {
+        data.vcStoreName =
+            validateStoreName(rawName);
+    }
+
+    const address =
+        body.adresse !== undefined
+            ? body.adresse
+            : body.vcAddress !== undefined
+                ? body.vcAddress
+                : body.vcAdresse;
+
+    if (address !== undefined) {
+        data.vcAddress = validateAddress(address);
+    }
+
+    // Aucun champ ville, telephone,
+    // latitude ou longitude dans la V3.
+
+    return data;
+}
+
+// =====================================================
+// 6. LISTER LES BOUTIQUES
+// =====================================================
 
 exports.getAll = asyncHandler(async (req, res) => {
-  const companyId = resolveCompanyId(req);
-  const rows = await StoreDAL.listAll(companyId);
-  
-  const mapped = await Promise.all(rows.map(async (row) => {
-    let vendeurs = [];
-    try {
-      // ✅ UTILISATION DU DAL (Pas de SQL direct)
-      const users = await UserStoreDAL.listUsers(row.storeId, req.user.userId);
-      vendeurs = (users || []).map((u) => ({
-        _id: u.userId,
-        nom: `${u.vcFirstName || ''} ${u.vcLastName || ''}`.trim() || u.vcEmail || 'Gérant'
-      }));
-    } catch (e) { 
-      console.error("Erreur chargement gérants", e);
+    const context = getContext(req);
+
+    const status = parseStatusFilter(req.query);
+
+    if (context.roleCode === 'ADMIN') {
+        const rows = await StoreDAL.listByStatus(
+            context.companyId,
+            status,
+            context.userId
+        );
+
+        const mapped = await Promise.all(
+            rows.map(row =>
+                mapStoreWithManagers(row, context)
+            )
+        );
+
+        return res.json({
+            success: true,
+            data: mapped
+        });
     }
-    return mapStore(row, vendeurs);
-  }));
-  
-  res.json({ success: true, data: mapped });
+
+    if (status === false) {
+        return res.json({
+            success: true,
+            data: []
+        });
+    }
+
+    const storeId = getCurrentStoreId(req);
+
+    const store = await findCompanyStore(
+        storeId,
+        context
+    );
+
+    return res.json({
+        success: true,
+        data: [mapStore(store, [], false)]
+    });
 });
+
+// =====================================================
+// 7. DETAILS D'UNE BOUTIQUE
+// =====================================================
 
 exports.getOne = asyncHandler(async (req, res) => {
-  const store = await StoreDAL.findById(req.params.id);
-  if (!store) return res.status(404).json({ success: false, message: 'Boutique introuvable.' });
-  
-  await assertStoreAccess(req, store);
+    const context = getContext(req);
 
-  let vendeurs = [];
-  try {
-    const users = await UserStoreDAL.listUsers(store.storeId, req.user.userId);
-    vendeurs = (users || []).map((u) => ({
-      _id: u.userId,
-      nom: `${u.vcFirstName || ''} ${u.vcLastName || ''}`.trim() || u.vcEmail || 'Gérant'
-    }));
-  } catch (e) { }
-  
-  res.json({ success: true, data: mapStore(store, vendeurs) });
+    const storeId = requirePositiveInt(
+        req.params.id,
+        'storeId'
+    );
+
+    verifyEmployeeStore(
+        req,
+        context,
+        storeId
+    );
+
+    const store = await findCompanyStore(
+        storeId,
+        context
+    );
+
+    const data = await mapStoreWithManagers(
+        store,
+        context
+    );
+
+    return res.json({
+        success: true,
+        data
+    });
 });
 
-function mapPayload(body, createdByUserId, { requireCode = true } = {}) {
-  const type = String(body.type || 'Secondaire');
-  const rawCode = body.code || body.vcStoreCode || body.codeBoutique;
-  const vcStoreCode = requireCode ? validateAndNormalizeCode(rawCode) : (rawCode ? validateAndNormalizeCode(rawCode) : undefined);
-
-  return {
-    companyId: body.companyId != null ? Number(body.companyId) : null,
-    storeTypeCode: type === 'Centrale' ? 'STORE' : 'SECONDARY',
-    vcStoreCode,
-    vcStoreName: body.nom || body.vcStoreName,
-    vcAddress: body.adresse !== undefined ? body.adresse : body.vcAddress,
-    vcCity: body.ville !== undefined ? body.ville : body.vcCity,
-    vcPhoneNumber: body.telephone || body.vcPhoneNumber || null,
-    dcLatitude: body.latitude !== undefined ? body.latitude : body.dcLatitude,
-    dcLongitude: body.longitude !== undefined ? body.longitude : body.dcLongitude,
-    createdByUserId
-  };
-}
+// =====================================================
+// 8. CREER UNE BOUTIQUE
+// =====================================================
 
 exports.create = asyncHandler(async (req, res) => {
-  const data = mapPayload(req.body, req.user.userId, { requireCode: true });
-  const role = String(req.user.roleCode || '').toUpperCase();
+    requireAllowedRole(req, 'ADMIN');
 
-  if (role !== 'SUPER_ADMIN') {
-    if (!req.user.companyId) {
-      return res.status(403).json({ success: false, message: 'Accès refusé : Aucune entreprise associée.' });
+    const context = getContext(req);
+    const body = getBody(req);
+
+    const managers = parseManagers(body);
+    const data = mapPayload(body, true);
+
+    const created = await StoreDAL.create(
+        {
+            ...data,
+
+            companyId: context.companyId,
+
+            createdByUserId: context.userId
+        },
+        context.userId
+    );
+
+    assertCompanyStore(
+        created,
+        context.companyId
+    );
+
+    const storeId = requirePositiveInt(
+        created.storeId,
+        'storeId'
+    );
+
+    // La creation de la boutique et la
+    // synchronisation sont deux operations distinctes.
+
+    if (
+        managers !== undefined &&
+        managers.length > 0
+    ) {
+        try {
+            await UserStoreDAL.syncManagers(
+                storeId,
+                managers,
+                context.userId
+            );
+
+        } catch (err) {
+            console.error(
+                '[BOUTIQUE] Synchronisation après création échouée.',
+                {
+                    storeId,
+                    sqlNumber:
+                        err.sqlNumber ??
+                        err.number ??
+                        null
+                }
+            );
+
+            return res.status(409).json({
+                success: false,
+
+                partialSuccess: true,
+
+                storeCreated: true,
+
+                managersSynchronized: false,
+
+                message:
+                    'La boutique a été créée, mais les gérants n’ont pas pu être synchronisés.',
+
+                data: mapStore(
+                    created,
+                    [],
+                    false
+                )
+            });
+        }
     }
-    data.companyId = req.user.companyId;
-  }
 
-  if (!data.companyId) {
-    return res.status(400).json({ success: false, message: 'companyId est obligatoire.' });
-  }
+    let responseData;
 
-  try {
-    const created = await StoreDAL.create(data);
-    
-    // ✅ SYNCHRONISATION VIA DAL
-    if (req.body.vendeurs && Array.isArray(req.body.vendeurs)) {
-      const managers = req.body.vendeurs.map(Number).filter(id => !isNaN(id) && id > 0);
-      await UserStoreDAL.syncManagers(created.storeId, managers, req.user.userId);
+    try {
+        responseData = await mapStoreWithManagers(
+            created,
+            context
+        );
+    } catch (err) {
+        console.error(
+            '[BOUTIQUE] Lecture des gérants après création échouée.',
+            { storeId }
+        );
+
+        return res.status(201).json({
+            success: true,
+
+            storeCreated: true,
+
+            warning:
+                'Boutique créée, mais la liste des gérants est temporairement indisponible.',
+
+            data: mapStore(created, [], false)
+        });
     }
 
-    const full = await StoreDAL.findById(created.storeId);
-    res.status(201).json({ success: true, data: mapStore(full || created, []) });
-  } catch (err) {
-    if (err.number === 2627 || err.number === 2601) {
-      return res.status(409).json({ success: false, message: "Ce code boutique est déjà utilisé pour cette entreprise." });
-    }
-    throw err;
-  }
+    return res.status(201).json({
+        success: true,
+
+        message: 'Boutique créée avec succès.',
+
+        data: responseData
+    });
 });
+
+// =====================================================
+// 9. MODIFIER UNE BOUTIQUE
+// =====================================================
 
 exports.update = asyncHandler(async (req, res) => {
-  const store = await StoreDAL.findById(req.params.id);
-  await assertStoreAccess(req, store);
+    requireAllowedRole(req, 'ADMIN');
 
-  const data = {};
-  const incoming = mapPayload(req.body, req.user.userId, { requireCode: false });
-  for (const [key, value] of Object.entries(incoming)) {
-    if (value !== undefined) data[key] = value;
-  }
+    const context = getContext(req);
+    const body = getBody(req);
 
-  delete data.vcStoreCode;
-  delete data.storeTypeCode;
+    const storeId = requirePositiveInt(
+        req.params.id,
+        'storeId'
+    );
 
-  // Récupérer companyId via resolveCompanyId (retourne null pour SUPER_ADMIN)
-  const companyId = resolveCompanyId(req);
+    const managers = parseManagers(body);
 
-  // Pour SUPER_ADMIN, prendre le companyId depuis le store trouvé
-  if (!companyId && store) {
-    companyId = store.companyId;
-  }
+    const data = mapPayload(body, false);
 
-  try {
-    const updated = await StoreDAL.update(req.params.id, data, companyId);
-    if (!updated) return res.status(404).json({ success: false, message: 'Boutique introuvable.' });
+    const status = parseStatus(body);
 
-    // ✅ SYNCHRONISATION VIA DAL
-    if (req.body.vendeurs && Array.isArray(req.body.vendeurs)) {
-      const managers = req.body.vendeurs.map(Number).filter(id => !isNaN(id) && id > 0);
-      await UserStoreDAL.syncManagers(Number(req.params.id), managers, req.user.userId);
+    const hasStoreChanges =
+        Object.keys(data).length > 0;
+
+    const hasStatusChange =
+        status !== undefined;
+
+    if (
+        !hasStoreChanges &&
+        !hasStatusChange &&
+        managers === undefined
+    ) {
+        throw createError(
+            'Aucune donnée valide à modifier.'
+        );
     }
 
-    const full = await StoreDAL.findById(Number(req.params.id));
-    res.json({ success: true, data: mapStore(full || updated, []) });
-  } catch (err) {
-    if (err.number === 2627 || err.number === 2601) {
-      return res.status(409).json({ success: false, message: "Ce code boutique est déjà utilisé pour cette entreprise." });
+    const store = await findCompanyStore(
+        storeId,
+        context
+    );
+
+    // Un formulaire historique peut renvoyer
+    // le statut actuel sans demander sa modification.
+
+    const actualStatusChange =
+        hasStatusChange &&
+        status !== isStoreActive(store);
+
+    if (
+        actualStatusChange &&
+        (
+            hasStoreChanges ||
+            managers !== undefined
+        )
+    ) {
+        throw createError(
+            'Le changement de statut doit être effectué séparément des informations et des gérants.'
+        );
     }
-    throw err;
-  }
+
+    if (
+        managers !== undefined &&
+        !isStoreActive(store)
+    ) {
+        throw createError(
+            'Impossible de synchroniser les gérants d’une boutique désactivée.',
+            409
+        );
+    }
+
+    let updated = store;
+
+    // Modification des informations
+
+    if (hasStoreChanges) {
+        updated = await StoreDAL.update(
+            storeId,
+            data,
+            context.companyId,
+            context.userId
+        );
+
+        assertCompanyStore(
+            updated,
+            context.companyId
+        );
+    }
+
+    // Modification du statut
+
+    if (
+        hasStatusChange &&
+        !hasStoreChanges &&
+        managers === undefined
+    ) {
+        await StoreDAL.setActive(
+            storeId,
+            status,
+            context.companyId,
+            context.userId
+        );
+
+        updated = await findCompanyStore(
+            storeId,
+            context
+        );
+    }
+
+    // Synchronisation exclusive des gerants.
+    // [] permet de retirer tous les gerants.
+
+    if (managers !== undefined) {
+        try {
+            await UserStoreDAL.syncManagers(
+                storeId,
+                managers,
+                context.userId
+            );
+
+        } catch (err) {
+            if (!hasStoreChanges) {
+                throw err;
+            }
+
+            console.error(
+                '[BOUTIQUE] Synchronisation après modification échouée.',
+                {
+                    storeId,
+
+                    sqlNumber:
+                        err.sqlNumber ??
+                        err.number ??
+                        null
+                }
+            );
+
+            return res.status(409).json({
+                success: false,
+
+                partialSuccess: true,
+
+                storeUpdated: true,
+
+                managersSynchronized: false,
+
+                message:
+                    'Les informations ont été modifiées, mais les gérants n’ont pas pu être synchronisés.',
+
+                data: mapStore(
+                    updated,
+                    [],
+                    false
+                )
+            });
+        }
+    }
+
+    let responseData;
+
+    try {
+        responseData = await mapStoreWithManagers(
+            updated,
+            context
+        );
+
+    } catch (err) {
+        console.error(
+            '[BOUTIQUE] Lecture des gérants après modification échouée.',
+            { storeId }
+        );
+
+        return res.json({
+            success: true,
+
+            warning:
+                'Opération effectuée, mais la liste des gérants est temporairement indisponible.',
+
+            data: mapStore(updated, [], false)
+        });
+    }
+
+    return res.json({
+        success: true,
+
+        message: 'Boutique modifiée avec succès.',
+
+        data: responseData
+    });
 });
+
+// =====================================================
+// 10. DESACTIVATION LOGIQUE
+// =====================================================
 
 exports.remove = asyncHandler(async (req, res) => {
-  const store = await StoreDAL.findById(req.params.id);
-  await assertStoreAccess(req, store);
+    requireAllowedRole(req, 'ADMIN');
 
-  const ok = await StoreDAL.softDelete(req.params.id);
-  if (!ok) return res.status(404).json({ success: false, message: 'Boutique introuvable.' });
-  res.json({ success: true, message: 'Boutique supprimée.' });
+    const context = getContext(req);
+
+    const storeId = requirePositiveInt(
+        req.params.id,
+        'storeId'
+    );
+
+    const result = await StoreDAL.deactivate(
+        storeId,
+        context.companyId,
+        context.userId
+    );
+
+    const updated = await findCompanyStore(
+        storeId,
+        context
+    );
+
+    if (isStoreActive(updated)) {
+        throw createError(
+            'La désactivation de la boutique n’a pas été confirmée.',
+            500
+        );
+    }
+
+    return res.json({
+        success: true,
+
+        message:
+            result.message ||
+            'Boutique désactivée. Toutes ses données sont conservées.',
+
+        btModified: result.btModified,
+
+        data: mapStore(updated, [], false)
+    });
 });
 
+// =====================================================
+// 11. ANCIENNE SYNCHRONISATION DES CODES
+// =====================================================
+
 exports.syncCodes = asyncHandler(async (req, res) => {
-  res.json({ success: true, data: { updated: 0 }, message: 'Synchronisation effectuée avec succès !' });
+    requireAllowedRole(req, 'ADMIN');
+
+    getContext(req);
+
+    return res.status(501).json({
+        success: false,
+
+        message:
+            'La synchronisation automatique des codes boutique n’est pas disponible dans cette version.'
+    });
 });

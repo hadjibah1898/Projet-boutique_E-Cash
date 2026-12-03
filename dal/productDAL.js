@@ -1,475 +1,613 @@
+
 /**
  * @file productDAL.js
- * @description DAL produits.
+ * @description DAL du module M09 - Produits, catégories et stock initial.
  * @module DAL/Product
+ * @version 3.0.0
+ *
+ * Accès exclusif aux données via les procédures stockées SQL Server V3.
  */
 
 const { sql, poolPromise } = require('../config/db');
-const RefDAL = require('./refDAL');
 
 class ProductDAL {
+
+  // ==================================================
+  // 1. UTILITAIRES INTERNES
+  // ==================================================
+
+  /**
+   * Conversion des erreurs métier SQL Server.
+   */
   static _mapSqlError(err) {
-    if (err && err.number >= 52500 && err.number <= 52599) {
+    const number = err?.number ?? err?.originalError?.info?.number;
+
+    if (number >= 52000 && number <= 52099) {
       const cleanErr = new Error(err.message);
-      cleanErr.sqlNumber = err.number;
+
+      cleanErr.sqlNumber = number;
+      cleanErr.number = number;
+
       return cleanErr;
     }
+
     return err;
   }
 
-  static async createCategory(data) {
-    const { companyId, vcCategoryCode, vcCategoryName, vcDescription = null } = data;
-
-    if (!companyId) throw new Error('companyId est obligatoire.');
-    if (!vcCategoryCode || !vcCategoryCode.trim()) throw new Error('vcCategoryCode est obligatoire.');
-    if (!vcCategoryName || !vcCategoryName.trim()) throw new Error('vcCategoryName est obligatoire.');
-
-    try {
-      const pool = await poolPromise;
-      const result = await pool.request()
-        .input('companyId', sql.Int, companyId)
-        .input('vcCategoryCode', sql.VarChar(20), vcCategoryCode.trim())
-        .input('vcCategoryName', sql.VarChar(50), vcCategoryName.trim())
-        .input('vcDescription', sql.NVarChar(150), vcDescription)
-        .execute('dbo.sp_CreateProductCategory');
-
-      return result.recordset && result.recordset.length > 0 ? result.recordset[0] : null;
-    } catch (err) {
-      throw ProductDAL._mapSqlError(err);
-    }
-  }
-
-  static async listCategories(companyId) {
-    try {
-      const pool = await poolPromise;
-      const result = await pool.request()
-        .input('companyId', sql.Int, companyId)
-        .execute('dbo.sp_GetProductCategoriesByCompany');
-
-      return result.recordset || [];
-    } catch (err) {
-      throw ProductDAL._mapSqlError(err);
-    }
-  }
-
-  static async create(data) {
-    const {
-      companyId, productCategoryId = null, unitOfMeasureCode = null,
-      vcProductCode, vcProductName, vcDescription = null,
-      vcBarcode = null, vcImageUrl = null,
-      dcDefaultAlertThreshold = 0, createdByUserId
-    } = data;
-
-    if (!companyId) throw new Error('companyId est obligatoire.');
-    if (!vcProductCode || !vcProductCode.trim()) throw new Error('vcProductCode est obligatoire.');
-    if (!vcProductName || !vcProductName.trim()) throw new Error('vcProductName est obligatoire.');
-    if (!createdByUserId) throw new Error('createdByUserId est obligatoire.');
-
-    let unitOfMeasureId = null;
-    if (unitOfMeasureCode) {
-      const uom = await RefDAL.getByCode('unitOfMeasure', unitOfMeasureCode);
-      if (!uom) throw new Error(`Unité de mesure inconnue : ${unitOfMeasureCode}`);
-      unitOfMeasureId = uom.unitOfMeasureId;
-    }
-
-    try {
-      const pool = await poolPromise;
-      const result = await pool.request()
-        .input('companyId', sql.Int, companyId)
-        .input('productCategoryId', sql.Int, productCategoryId || null) 
-        .input('unitOfMeasureId', sql.Int, unitOfMeasureId)
-        .input('vcProductCode', sql.VarChar(20), vcProductCode.trim())
-        .input('vcProductName', sql.VarChar(50), vcProductName.trim())
-        .input('vcDescription', sql.VarChar(150), vcDescription)
-        .input('vcBarcode', sql.VarChar(100), vcBarcode ? vcBarcode.trim() : null)
-        .input('vcImageUrl', sql.VarChar(sql.MAX), vcImageUrl)
-        .input('dcDefaultAlertThreshold', sql.Decimal(18, 3), dcDefaultAlertThreshold)
-        .input('createdByUserId', sql.Int, createdByUserId)
-        .execute('dbo.sp_CreateProduct');
-
-      return result.recordset && result.recordset.length > 0 ? result.recordset[0] : null;
-    } catch (err) {
-      throw ProductDAL._mapSqlError(err);
-    }
-  }
-
-  static async createStockLot(data) {
-    const { storeId, productId, vcLotNumber, dcInitialQuantity, mUnitPurchasePrice, dtExpirationAt } = data;
-    
-    if (!storeId) throw new Error('storeId est obligatoire.');
-    if (!productId) throw new Error('productId est obligatoire.');
-    if (mUnitPurchasePrice === undefined || mUnitPurchasePrice < 0) throw new Error('mUnitPurchasePrice doit être >= 0.');
-
-    try {
-      const pool = await poolPromise;
-      const result = await pool.request()
-        .input('storeId', sql.Int, storeId)
-        .input('productId', sql.BigInt, productId)
-        .input('vcLotNumber', sql.VarChar(30), vcLotNumber || `LOT-${Date.now()}`)
-        .input('dcInitialQuantity', sql.Decimal(18, 3), dcInitialQuantity)
-        .input('dcRemainingQuantity', sql.Decimal(18, 3), dcInitialQuantity)
-        .input('mUnitPurchasePrice', sql.Money, mUnitPurchasePrice)
-        .input('dtReceivedAt', sql.DateTime, new Date())
-        .input('btEnabled', sql.Bit, 1)
-        .input('dtExpirationAt', sql.DateTime, dtExpirationAt || null) 
-        .execute('dbo.sp_CreateStockLot');
-
-      return result.recordset && result.recordset.length > 0 ? result.recordset[0] : null;
-    } catch (err) {
-      throw ProductDAL._mapSqlError(err);
-    }
-  }
-
   /**
-   * ✅ MODIFIÉ : On ajoute companyId pour la sécurité multi-entreprise
+   * Validation du contexte obligatoire.
    */
-  static async getArticlesWithDetails(storeId, companyId) {
-    try {
-      const pool = await poolPromise;
-      const result = await pool.request()
-        .input('storeId', sql.Int, storeId || null)
-        .input('companyId', sql.Int, companyId) // ✅ Envoi du companyId
-        .execute('dbo.sp_GetArticlesWithDetails');
-      return result.recordset || [];
-    } catch (err) {
-      throw ProductDAL._mapSqlError(err);
+  static _validateContext(context) {
+    if (!context) {
+      throw new Error('Contexte utilisateur obligatoire.');
     }
-  }
 
-  static async getByCompanyId(companyId) {
-    try {
-      const pool = await poolPromise;
-      const result = await pool.request()
-        .input('companyId', sql.Int, companyId)
-        .execute('dbo.sp_GetProductsByCompany');
+    const { demandeurId, entrepriseId, boutiqueId } = context;
 
-      return result.recordset || [];
-    } catch (err) {
-      throw ProductDAL._mapSqlError(err);
-    }
-  }
+    const identifiers = {
+      demandeurId,
+      entrepriseId,
+      boutiqueId
+    };
 
-  static async findById(productId) {
-    try {
-      const pool = await poolPromise;
-      const result = await pool.request()
-        .input('productId', sql.BigInt, productId)
-        .execute('dbo.sp_GetProductById');
-
-      return result.recordset && result.recordset.length > 0 ? result.recordset[0] : null;
-    } catch (err) {
-      throw ProductDAL._mapSqlError(err);
-    }
-  }
-
-  static async findByBarcode(companyId, vcBarcode) {
-    try {
-      const pool = await poolPromise;
-      const result = await pool.request()
-        .input('companyId', sql.Int, companyId)
-        .input('vcBarcode', sql.VarChar(100), vcBarcode)
-        .execute('dbo.sp_FindProductByBarcode');
-
-      return result.recordset && result.recordset.length > 0 ? result.recordset[0] : null;
-    } catch (err) {
-      throw ProductDAL._mapSqlError(err);
-    }
-  }
-
-  static async findByBarcodeForStore(storeId, vcBarcode) {
-    try {
-      const pool = await poolPromise;
-      const result = await pool.request()
-        .input('storeId', sql.Int, storeId)
-        .input('vcBarcode', sql.VarChar(100), vcBarcode)
-        .execute('dbo.sp_FindStoreProductByBarcode');
-
-      return result.recordset && result.recordset.length > 0 ? result.recordset[0] : null;
-    } catch (err) {
-      throw ProductDAL._mapSqlError(err);
-    }
-  }
-
-  static async searchForStore(storeId, q, limit = 50) {
-    try {
-      const pool = await poolPromise;
-      const result = await pool.request()
-        .input('storeId', sql.Int, storeId)
-        .input('q', sql.VarChar(100), String(q ?? '').trim())
-        .input('limit', sql.Int, limit)
-        .execute('dbo.sp_SearchStoreProducts');
-
-      return result.recordset || [];
-    } catch (err) {
-      throw ProductDAL._mapSqlError(err);
-    }
-  }
-
-  static async getStoreProductForSale(storeId, productId) {
-    try {
-      const pool = await poolPromise;
-      const result = await pool.request()
-        .input('storeId', sql.Int, storeId)
-        .input('productId', sql.BigInt, productId)
-        .execute('dbo.sp_GetStoreProductForSale');
-
-      return result.recordset && result.recordset.length > 0 ? result.recordset[0] : null;
-    } catch (err) {
-      throw ProductDAL._mapSqlError(err);
-    }
-  }
-
-  // ✅ CORRECTION ICI : On accepte le companyId et on sécurise le retour
-  static async getSaleCatalog(storeId, companyId) {
-    try {
-      const pool = await poolPromise;
-      const result = await pool.request()
-        .input('storeId', sql.Int, storeId || null)
-        .input('companyId', sql.Int, companyId || null) // ✅ Envoi du companyId
-        .execute('dbo.sp_GetSaleCatalogByStore');
-
-      // ✅ SÉCURITÉ : On renvoie un tableau vide si la base ne renvoie rien
-      return result.recordset || [];
-    } catch (err) {
-      throw ProductDAL._mapSqlError(err);
-    }
-  }
-
-  static async addStoreProduct(data) {
-    const { storeId, productId, mCurrentSalePrice, mPurchasePrice = 0, alertThreshold = null, createdByUserId } = data;
-
-    if (mCurrentSalePrice === undefined || mCurrentSalePrice < 0) {
-      throw new Error('mCurrentSalePrice est obligatoire et doit être >= 0.');
-    }
-    if (!createdByUserId) throw new Error('createdByUserId est obligatoire.');
-
-    try {
-      const pool = await poolPromise;
-      const result = await pool.request()
-        .input('storeId', sql.Int, storeId)
-        .input('productId', sql.BigInt, productId)
-        .input('mCurrentSalePrice', sql.Money, mCurrentSalePrice)
-        .input('mPurchasePrice', sql.Money, mPurchasePrice)
-        .input('alertThreshold', sql.Int, alertThreshold)
-        .input('createdByUserId', sql.Int, createdByUserId)
-        .execute('dbo.sp_AddStoreProduct');
-
-      return result.recordset && result.recordset.length > 0 ? result.recordset[0] : null;
-    } catch (err) {
-      throw ProductDAL._mapSqlError(err);
-    }
-  }
-
-  static async updateStorePrice(data) {
-    const { storeId, productId, mCurrentSalePrice, mPurchasePrice, alertThreshold, createdByUserId } = data;
-
-    if (mCurrentSalePrice === undefined || mCurrentSalePrice < 0) {
-      throw new Error('mCurrentSalePrice est obligatoire et doit être >= 0.');
-    }
-    if (!createdByUserId) throw new Error('createdByUserId est obligatoire.');
-
-    try {
-      const pool = await poolPromise;
-      const result = await pool.request()
-        .input('storeId', sql.Int, storeId)
-        .input('productId', sql.BigInt, productId)
-        .input('mCurrentSalePrice', sql.Money, mCurrentSalePrice)
-        .input('mPurchasePrice', sql.Money, mPurchasePrice)
-        .input('alertThreshold', sql.Int, alertThreshold)
-        .input('createdByUserId', sql.Int, createdByUserId)
-        .execute('dbo.sp_UpdateStorePrice');
-
-      return result;
-    } catch (err) {
-      throw ProductDAL._mapSqlError(err);
-    }
-  }
-
-  static async updatePromotions(data) {
-    const { storeId, productId, mPromoRate, btPromoActive, dtPromoStart, dtPromoEnd, mExceptionDiscount } = data;
-    try {
-      const pool = await poolPromise;
-      await pool.request()
-        .input('storeId', sql.Int, storeId)
-        .input('productId', sql.BigInt, productId)
-        .input('mPromoRate', sql.Decimal(5, 2), mPromoRate)
-        .input('btPromoActive', sql.Bit, btPromoActive)
-        .input('dtPromoStart', sql.DateTime, dtPromoStart)
-        .input('dtPromoEnd', sql.DateTime, dtPromoEnd)
-        .input('mExceptionDiscount', sql.Decimal(5, 2), mExceptionDiscount)
-        .execute('dbo.sp_UpdatePromotions');
-    } catch (err) {
-      throw ProductDAL._mapSqlError(err);
-    }
-  }
-
-  static async getStoreProducts(productId) {
-    try {
-      const pool = await poolPromise;
-      const result = await pool.request()
-        .input('productId', sql.BigInt, productId)
-        .execute('dbo.sp_GetStoreProductsByProduct');
-
-      return result.recordset || [];
-    } catch (err) {
-      throw ProductDAL._mapSqlError(err);
-    }
-  }
-
-  static async update(productId, data) {
-    const { vcProductName, vcDescription, vcBarcode, vcImageUrl, dcDefaultAlertThreshold, productCategoryId } = data;
-
-    try {
-      const pool = await poolPromise;
-      const result = await pool.request()
-        .input('productId', sql.BigInt, productId)
-        .input('vcProductName', sql.VarChar(50), vcProductName)
-        .input('vcDescription', sql.VarChar(150), vcDescription)
-        .input('vcBarcode', sql.VarChar(100), vcBarcode)
-        .input('vcImageUrl', sql.VarChar(sql.MAX), vcImageUrl)
-        .input('dcDefaultAlertThreshold', sql.Decimal(18, 3), dcDefaultAlertThreshold)
-        .input('productCategoryId', sql.Int, productCategoryId)
-        .execute('dbo.sp_UpdateProduct');
-
-      return result.recordset && result.recordset.length > 0 ? result.recordset[0] : null;
-    } catch (err) {
-      throw ProductDAL._mapSqlError(err);
-    }
-  }
-
-  static async softDelete(productId) {
-    try {
-      const pool = await poolPromise;
-      const result = await pool.request()
-        .input('productId', sql.BigInt, productId)
-        .execute('dbo.sp_SoftDeleteProduct');
-
-      if (result.recordset && result.recordset.length > 0) {
-        return Number(result.recordset[0].rowsAffected) > 0;
-      }
-      return false;
-    } catch (err) {
-      throw ProductDAL._mapSqlError(err);
-    }
-  }
-
-  static async getLotExpiries(storeId = null) {
-    try {
-      const pool = await poolPromise;
-      const result = await pool.request()
-        .input('storeId', sql.Int, storeId)
-        .execute('dbo.sp_GetProductLotExpiries');
-
-      return result.recordset || [];
-    } catch (err) {
-      throw ProductDAL._mapSqlError(err);
-    }
-  }
-
-  static async getByStore(storeId, onlyValidated = true) {
-    try {
-      const pool = await poolPromise;
-      const result = await pool.request()
-        .input('storeId', sql.Int, storeId)
-        .input('onlyValidated', sql.Bit, onlyValidated ? 1 : 0)
-        .execute('dbo.sp_GetStoreProducts'); 
-
-      return result.recordset || [];
-    } catch (err) {
-      throw ProductDAL._mapSqlError(err);
-    }
-  }
-
-  static async validateProduct(storeId, productId) {
-    try {
-      const pool = await poolPromise;
-      const result = await pool.request()
-        .input('storeId', sql.Int, storeId)
-        .input('productId', sql.BigInt, productId)
-        .execute('dbo.sp_ValidateStoreProduct'); 
-
-      return result.recordset && result.recordset.length > 0 ? result.recordset[0] : null;
-    } catch (err) {
-      throw ProductDAL._mapSqlError(err);
-    }
-  }
-
-  static async addPriceHistory(data) {
-    const { storeId, productId, mPurchasePrice, mSalePrice, createdByUserId } = data;
-    try {
-      const pool = await poolPromise;
-      const result = await pool.request()
-        .input('storeId', sql.Int, storeId)
-        .input('productId', sql.BigInt, productId)
-        .input('mPurchasePrice', sql.Money, mPurchasePrice || 0)
-        .input('mSalePrice', sql.Money, mSalePrice || 0)
-        .input('createdByUserId', sql.Int, createdByUserId)
-        .execute('dbo.sp_AddPriceHistory');
-      return result;
-    } catch (err) {
-      console.error("Erreur SQL addPriceHistory:", err);
-      throw ProductDAL._mapSqlError(err);
-    }
-  }
-    /**
-   * Récupère tous les lots d'un produit dans une boutique spécifique.
-   */
-  static async getProductLots(productId, storeId, companyId) {
-    try {
-      const pool = await poolPromise;
-      const result = await pool.request()
-        .input('productId', sql.BigInt, productId)
-        .input('storeId',   sql.Int,    storeId)
-        .input('companyId', sql.Int,    companyId)
-        .execute('dbo.sp_GetStockLotsByProduct');
-      return result.recordset || [];
-    } catch (err) {
-      throw ProductDAL._mapSqlError(err);
-    }
-  }
-
-  /**
-   * Met à jour la date de péremption d'UN SEUL lot.
-   * Intègre une vérification stricte (produit + boutique + entreprise) 
-   * avant d'appeler la SP existante.
-   */
-  static async updateLotExpiration({ productId, stockLotId, storeId, companyId, dtExpirationAt }) {
-    try {
-      const pool = await poolPromise;
-
-      // 1. Vérification d'appartenance stricte (anti-fraude inter-produit / inter-boutique)
-      const check = await pool.request()
-        .input('stockLotId', sql.Int,    stockLotId)
-        .input('productId',  sql.BigInt, productId)
-        .input('storeId',    sql.Int,    storeId)
-        .input('companyId',  sql.Int,    companyId)
-        .query(`
-          SELECT 1
-          FROM dbo.tblStockLot AS l
-          INNER JOIN dbo.tblProduct AS p ON p.productId = l.productId
-          INNER JOIN dbo.tblStore   AS s ON s.storeId   = l.storeId
-          WHERE l.stockLotId = @stockLotId
-            AND l.productId  = @productId
-            AND l.storeId    = @storeId
-            AND p.companyId  = @companyId
-            AND s.companyId  = @companyId
-            AND l.btEnabled  = 1
-        `);
-
-      if (!check.recordset || check.recordset.length === 0) {
-        const err = new Error('Lot introuvable ou non autorisé pour ce produit/boutique.');
-        err.sqlNumber = 52543;
+    for (const [name, value] of Object.entries(identifiers)) {
+      if (
+        !Number.isInteger(Number(value)) ||
+        Number(value) <= 0 ||
+        Number(value) > 2147483647
+      ) {
+        const err = new Error(`${name} est invalide.`);
+        err.sqlNumber = 52000;
         throw err;
       }
+    }
+  }
 
-      // 2. Appel de la SP de mise à jour
-      const result = await pool.request()
-        .input('stockLotId',     sql.Int,  stockLotId)
-        .input('companyId',      sql.Int,  companyId)
-        .input('dtExpirationAt', sql.Date, dtExpirationAt || null)
-        .execute('dbo.sp_UpdateStockLotExpiration');
+  /**
+   * Préparation d'une requête sécurisée.
+   */
+  static async _request(context) {
+    ProductDAL._validateContext(context);
 
-      return result.recordset && result.recordset.length > 0 ? result.recordset[0] : null;
+    const pool = await poolPromise;
+
+    return pool.request()
+      .input(
+        'demandeurId',
+        sql.Int,
+        Number(context.demandeurId)
+      )
+      .input(
+        'entrepriseId',
+        sql.Int,
+        Number(context.entrepriseId)
+      )
+      .input(
+        'boutiqueId',
+        sql.Int,
+        Number(context.boutiqueId)
+      );
+  }
+
+  /**
+   * Conversion des lots en JSON.
+   */
+  static _serializeLots(lots) {
+    if (lots === null || lots === undefined) {
+      return null;
+    }
+
+    if (typeof lots === 'string') {
+      return lots;
+    }
+
+    return JSON.stringify(lots);
+  }
+
+  /**
+   * Retourne la première ligne du dernier jeu de résultats.
+   */
+  static _getOne(result) {
+    const sets = result?.recordsets;
+
+    if (sets && sets.length > 0) {
+      const lastSet = sets[sets.length - 1];
+
+      return lastSet?.[0] ?? null;
+    }
+
+    return result?.recordset?.[0] ?? null;
+  }
+
+  /**
+   * Retourne une liste de résultats.
+   */
+  static _getList(result) {
+    return result?.recordset ?? [];
+  }
+
+  /**
+   * Vérification d'un statut obligatoire.
+   */
+  static _validateStatus(btActif) {
+    if (
+      btActif !== true &&
+      btActif !== false &&
+      btActif !== 0 &&
+      btActif !== 1
+    ) {
+      const err = new Error('btActif doit être un booléen.');
+      err.sqlNumber = 52003;
+      throw err;
+    }
+  }
+
+  // ==================================================
+  // 2. GESTION DES CATEGORIES
+  // ==================================================
+
+  /**
+   * Création d'une catégorie dans une boutique.
+   */
+  static async createCategory(data) {
+    try {
+      const request = await ProductDAL._request(data);
+
+      const result = await request
+        .input(
+          'vcNomCategorie',
+          sql.VarChar(sql.MAX),
+          data.vcNomCategorie
+        )
+        .input(
+          'vcDescription',
+          sql.NVarChar(sql.MAX),
+          data.vcDescription ?? null
+        )
+        .execute('dbo.uspCreerCategorieProduit');
+
+      return ProductDAL._getOne(result);
+
+    } catch (err) {
+      throw ProductDAL._mapSqlError(err);
+    }
+  }
+
+  /**
+   * Liste des catégories d'une boutique.
+   *
+   * btActif = null : toutes les catégories.
+   * btActif = true : catégories actives.
+   * btActif = false : catégories désactivées.
+   */
+  static async listCategories(data) {
+    try {
+      const request = await ProductDAL._request(data);
+
+      const result = await request
+        .input(
+          'btActif',
+          sql.Bit,
+          data.btActif ?? null
+        )
+        .execute('dbo.uspListerCategoriesProduit');
+
+      return ProductDAL._getList(result);
+
+    } catch (err) {
+      throw ProductDAL._mapSqlError(err);
+    }
+  }
+
+  /**
+   * Modification d'une catégorie.
+   */
+  static async updateCategory(data) {
+    try {
+      const request = await ProductDAL._request(data);
+
+      const result = await request
+        .input(
+          'categorieProduitId',
+          sql.Int,
+          data.categorieProduitId
+        )
+        .input(
+          'vcNomCategorie',
+          sql.VarChar(sql.MAX),
+          data.vcNomCategorie
+        )
+        .input(
+          'vcDescription',
+          sql.NVarChar(sql.MAX),
+          data.vcDescription ?? null
+        )
+        .execute('dbo.uspModifierCategorieProduit');
+
+      return ProductDAL._getOne(result);
+
+    } catch (err) {
+      throw ProductDAL._mapSqlError(err);
+    }
+  }
+
+  /**
+   * Activation ou désactivation d'une catégorie.
+   */
+  static async updateCategoryStatus(data) {
+    try {
+      ProductDAL._validateStatus(data.btActif);
+
+      const request = await ProductDAL._request(data);
+
+      const result = await request
+        .input(
+          'categorieProduitId',
+          sql.Int,
+          data.categorieProduitId
+        )
+        .input(
+          'btActif',
+          sql.Bit,
+          data.btActif
+        )
+        .execute('dbo.uspModifierStatutCategorieProduit');
+
+      return ProductDAL._getOne(result);
+
+    } catch (err) {
+      throw ProductDAL._mapSqlError(err);
+    }
+  }
+
+  // ==================================================
+  // 3. GESTION DES PRODUITS
+  // ==================================================
+
+  /**
+   * Création d'un produit.
+   *
+   * Trois possibilités :
+   * - Produit sans stock initial.
+   * - Produit avec stock initial simple.
+   * - Produit avec plusieurs lots initiaux.
+   *
+   * SQL Server gère l'intégralité de la transaction.
+   */
+  static async create(data) {
+    try {
+      const request = await ProductDAL._request(data);
+
+      const result = await request
+        .input(
+          'categorieProduitId',
+          sql.Int,
+          data.categorieProduitId
+        )
+        .input(
+          'vcCodeProduit',
+          sql.VarChar(sql.MAX),
+          data.vcCodeProduit
+        )
+        .input(
+          'vcNomProduit',
+          sql.VarChar(sql.MAX),
+          data.vcNomProduit
+        )
+        .input(
+          'vcDescription',
+          sql.VarChar(sql.MAX),
+          data.vcDescription ?? null
+        )
+        .input(
+          'vcCodeBarre',
+          sql.VarChar(sql.MAX),
+          data.vcCodeBarre ?? null
+        )
+        .input(
+          'vcUrlImage',
+          sql.VarChar(sql.MAX),
+          data.vcUrlImage ?? null
+        )
+        .input(
+          'dcPrixVente',
+          sql.Decimal(18, 2),
+          data.dcPrixVente
+        )
+        .input(
+          'dcSeuilAlerteDefaut',
+          sql.Decimal(18, 3),
+          data.dcSeuilAlerteDefaut ?? 0
+        )
+        .input(
+          'uniteMesureId',
+          sql.Int,
+          data.uniteMesureId ?? null
+        )
+        .input(
+          'dcQuantiteInitiale',
+          sql.Decimal(18, 3),
+          data.dcQuantiteInitiale ?? null
+        )
+        .input(
+          'dcCoutInitial',
+          sql.Decimal(18, 2),
+          data.dcCoutInitial ?? null
+        )
+        .input(
+          'dtPeremptionInitiale',
+          sql.Date,
+          data.dtPeremptionInitiale ?? null
+        )
+        .input(
+          'lotsJson',
+          sql.NVarChar(sql.MAX),
+          ProductDAL._serializeLots(data.lotsJson)
+        )
+        .execute('dbo.uspCreerProduit');
+
+      // La procédure peut retourner plusieurs jeux
+      // de résultats lorsque le stock est initialisé.
+      // Le dernier contient les informations du produit.
+
+      return ProductDAL._getOne(result);
+
+    } catch (err) {
+      throw ProductDAL._mapSqlError(err);
+    }
+  }
+
+  /**
+   * Liste des produits d'une boutique.
+   */
+  static async listProducts(data) {
+    try {
+      const request = await ProductDAL._request(data);
+
+      const result = await request
+        .input(
+          'btActif',
+          sql.Bit,
+          data.btActif ?? null
+        )
+        .input(
+          'categorieProduitId',
+          sql.Int,
+          data.categorieProduitId ?? null
+        )
+        .execute('dbo.uspListerProduits');
+
+      return ProductDAL._getList(result);
+
+    } catch (err) {
+      throw ProductDAL._mapSqlError(err);
+    }
+  }
+
+  /**
+   * Récupération d'un produit par son identifiant.
+   */
+  static async findById(data) {
+    try {
+      const request = await ProductDAL._request(data);
+
+      const result = await request
+        .input(
+          'produitId',
+          sql.BigInt,
+          data.produitId
+        )
+        .execute('dbo.uspObtenirProduitParId');
+
+      return ProductDAL._getOne(result);
+
+    } catch (err) {
+      throw ProductDAL._mapSqlError(err);
+    }
+  }
+
+  /**
+   * Modification des informations d'un produit.
+   *
+   * Cette méthode ne modifie pas directement le stock.
+   */
+  static async update(data) {
+    try {
+      const request = await ProductDAL._request(data);
+
+      const result = await request
+        .input(
+          'produitId',
+          sql.BigInt,
+          data.produitId
+        )
+        .input(
+          'categorieProduitId',
+          sql.Int,
+          data.categorieProduitId
+        )
+        .input(
+          'vcCodeProduit',
+          sql.VarChar(sql.MAX),
+          data.vcCodeProduit
+        )
+        .input(
+          'vcNomProduit',
+          sql.VarChar(sql.MAX),
+          data.vcNomProduit
+        )
+        .input(
+          'vcDescription',
+          sql.VarChar(sql.MAX),
+          data.vcDescription ?? null
+        )
+        .input(
+          'vcCodeBarre',
+          sql.VarChar(sql.MAX),
+          data.vcCodeBarre ?? null
+        )
+        .input(
+          'vcUrlImage',
+          sql.VarChar(sql.MAX),
+          data.vcUrlImage ?? null
+        )
+        .input(
+          'dcPrixVente',
+          sql.Decimal(18, 2),
+          data.dcPrixVente
+        )
+        .input(
+          'dcSeuilAlerteDefaut',
+          sql.Decimal(18, 3),
+          data.dcSeuilAlerteDefaut
+        )
+        .input(
+          'uniteMesureId',
+          sql.Int,
+          data.uniteMesureId ?? null
+        )
+        .execute('dbo.uspModifierProduit');
+
+      return ProductDAL._getOne(result);
+
+    } catch (err) {
+      throw ProductDAL._mapSqlError(err);
+    }
+  }
+
+  /**
+   * Activation ou désactivation d'un produit.
+   */
+  static async updateStatus(data) {
+    try {
+      ProductDAL._validateStatus(data.btActif);
+
+      const request = await ProductDAL._request(data);
+
+      const result = await request
+        .input(
+          'produitId',
+          sql.BigInt,
+          data.produitId
+        )
+        .input(
+          'btActif',
+          sql.Bit,
+          data.btActif
+        )
+        .execute('dbo.uspModifierStatutProduit');
+
+      return ProductDAL._getOne(result);
+
+    } catch (err) {
+      throw ProductDAL._mapSqlError(err);
+    }
+  }
+
+  /**
+   * Désactivation logique d'un produit.
+   *
+   * Aucune suppression physique.
+   */
+  static async softDelete(data) {
+    return ProductDAL.updateStatus({
+      ...data,
+      btActif: false
+    });
+  }
+
+  /**
+   * Réactivation d'un produit.
+   */
+  static async reactivate(data) {
+    return ProductDAL.updateStatus({
+      ...data,
+      btActif: true
+    });
+  }
+
+  // ==================================================
+  // 4. INITIALISATION DU STOCK
+  // ==================================================
+
+  /**
+   * Initialise le stock d'un produit existant.
+   *
+   * Autorisé uniquement si :
+   * - Le stock disponible est égal à zéro.
+   * - Aucun mouvement de stock n'existe.
+   * - Aucun lot n'existe.
+   *
+   * Ces règles sont contrôlées par SQL Server.
+   */
+  static async initializeStock(data) {
+    try {
+      const request = await ProductDAL._request(data);
+
+      const result = await request
+        .input(
+          'produitId',
+          sql.BigInt,
+          data.produitId
+        )
+        .input(
+          'dcQuantite',
+          sql.Decimal(18, 3),
+          data.dcQuantite ?? null
+        )
+        .input(
+          'dcPrixAchatUnitaire',
+          sql.Decimal(18, 2),
+          data.dcPrixAchatUnitaire ?? null
+        )
+        .input(
+          'dtPeremption',
+          sql.Date,
+          data.dtPeremption ?? null
+        )
+        .input(
+          'lotsJson',
+          sql.NVarChar(sql.MAX),
+          ProductDAL._serializeLots(data.lotsJson)
+        )
+        .execute('dbo.uspInitialiserStockProduit');
+
+      return ProductDAL._getOne(result);
+
+    } catch (err) {
+      throw ProductDAL._mapSqlError(err);
+    }
+  }
+
+  // ==================================================
+  // 5. GESTION DES LOTS
+  // ==================================================
+
+  /**
+   * Liste des lots d'un produit.
+   *
+   * Le tri par date de péremption est effectué
+   * directement par SQL Server.
+   */
+  static async getProductLots(data) {
+    try {
+      const request = await ProductDAL._request(data);
+
+      const result = await request
+        .input(
+          'produitId',
+          sql.BigInt,
+          data.produitId
+        )
+        .input(
+          'btActif',
+          sql.Bit,
+          data.btActif ?? null
+        )
+        .execute('dbo.uspListerLotsProduit');
+
+      return ProductDAL._getList(result);
+
     } catch (err) {
       throw ProductDAL._mapSqlError(err);
     }

@@ -1,74 +1,253 @@
+
 /**
  * @file dashboardController.js
- * @description Statistiques globales du tableau de bord.
+ * @description Statistiques du tableau de bord.
  * @module Controllers/Dashboard
  */
 
 const DashboardDAL = require('../dal/dashboardDAL');
-const StoreDAL = require('../dal/storeDAL'); // ✅ Requis pour vérifier l'accès aux boutiques
+const StoreDAL = require('../dal/storeDAL');
 const asyncHandler = require('../middleware/asyncHandler');
 
-/**
- * GET /api/dashboard/stats
- * Statistiques pour l'Admin (limitées à son entreprise), le SuperAdmin (global) et le Gérant (sa boutique).
- */
+// =====================================================
+// 1. OUTILS INTERNES
+// =====================================================
+
+function createError(message, status = 400) {
+    const error = new Error(message);
+    error.status = status;
+    error.statusCode = status;
+    return error;
+}
+
+function requirePositiveInt(value, name) {
+    if (
+        (typeof value !== 'number' &&
+         typeof value !== 'string') ||
+        (typeof value === 'string' &&
+         !/^\d+$/.test(value.trim()))
+    ) {
+        throw createError(`${name} est invalide.`);
+    }
+
+    const parsed = Number(value);
+
+    if (
+        !Number.isInteger(parsed) ||
+        parsed <= 0 ||
+        parsed > 2147483647
+    ) {
+        throw createError(`${name} est invalide.`);
+    }
+
+    return parsed;
+}
+
+function normalizeRole(value) {
+    const role = String(value || '').toUpperCase();
+
+    return role === 'CAISSIER'
+        ? 'CASHIER'
+        : role;
+}
+
+function getRequestedStoreId(req) {
+    let storeId = null;
+
+    for (const field of ['storeId', 'boutique']) {
+        const value = req.query[field];
+
+        if (value === undefined) continue;
+
+        const parsed = requirePositiveInt(
+            value,
+            field
+        );
+
+        if (
+            storeId !== null &&
+            storeId !== parsed
+        ) {
+            throw createError(
+                'Les identifiants de boutique sont contradictoires.'
+            );
+        }
+
+        storeId = parsed;
+    }
+
+    return storeId;
+}
+
+// =====================================================
+// 2. DASHBOARD ENTREPRISE
+// =====================================================
+
 exports.getStats = asyncHandler(async (req, res) => {
-  const roleCode = String(req.user.roleCode || '').toUpperCase();
-  const isSuperAdmin = roleCode === 'SUPER_ADMIN';
-  const isManager = roleCode === 'MANAGER';
-  const isAdmin = roleCode === 'ADMIN';
+    const roleCode = normalizeRole(
+        req.user?.roleCode
+    );
 
-  // SuperAdmin n'a pas de companyId spécifique
-  const companyId = isSuperAdmin ? null : (req.user.companyId ? Number(req.user.companyId) : null);
-  
-  // Récupération du storeId demandé par l'utilisateur (query string)
-  let storeId = req.query.storeId 
-    ? Number(req.query.storeId) 
-    : (req.query.boutique ? Number(req.query.boutique) : null);
-
-  // 🛡️ SÉCURITÉ 1 : Un non Super Admin doit obligatoirement avoir une entreprise
-  if (!isSuperAdmin && (!companyId || isNaN(companyId))) {
-    return res.status(403).json({ success: false, message: 'Aucune entreprise associée à votre compte.' });
-  }
-
-  // 🛡️ SÉCURITÉ 2 : Un Gérant ne voit QUE sa propre boutique
-  if (isManager) {
-    storeId = req.user.storeId ? Number(req.user.storeId) : null;
-    if (!storeId) {
-      return res.status(403).json({ success: false, message: 'Aucune boutique associée à votre compte.' });
+    if (
+        !['ADMIN', 'MANAGER', 'CASHIER']
+            .includes(roleCode)
+    ) {
+        throw createError(
+            'Accès interdit au tableau de bord entreprise.',
+            403
+        );
     }
-  }
 
-  // 🛡️ SÉCURITÉ 3 : Un Admin qui demande une boutique doit s'assurer qu'elle lui appartient
-  if (isAdmin && storeId) {
-    const store = await StoreDAL.findById(storeId, companyId);
-    if (!store) {
-      return res.status(403).json({ 
-        success: false, 
-        message: "Accès refusé : cette boutique n'appartient pas à votre entreprise." 
-      });
+    const userId = requirePositiveInt(
+        req.user.userId,
+        'userId'
+    );
+
+    const companyId = Number(req.user.companyId);
+
+    if (
+        !Number.isInteger(companyId) ||
+        companyId <= 0 ||
+        companyId > 2147483647
+    ) {
+        throw createError(
+            'Aucune entreprise associée à votre compte.',
+            403
+        );
     }
-  }
 
-  // ✅ On laisse remonter les erreurs SQL (le middleware d'erreur les gérera proprement)
-  const stats = await DashboardDAL.getStats(companyId, storeId, req.query.range);
-  
-  res.json({ success: true, data: stats });
+    // Verification des filtres entreprise.
+
+    for (const field of [
+        'companyId',
+        'entrepriseId'
+    ]) {
+        if (req.query[field] === undefined) {
+            continue;
+        }
+
+        const requestedCompanyId =
+            requirePositiveInt(
+                req.query[field],
+                field
+            );
+
+        if (requestedCompanyId !== companyId) {
+            throw createError(
+                'Accès à une autre entreprise interdit.',
+                403
+            );
+        }
+    }
+
+    let storeId = getRequestedStoreId(req);
+
+    // GERANT ET CAISSIER :
+    // consultation limitee a leur boutique.
+
+    if (
+        roleCode === 'MANAGER' ||
+        roleCode === 'CASHIER'
+    ) {
+        const assignedStoreId = Number(
+            req.user.storeId
+        );
+
+        if (
+            !Number.isInteger(assignedStoreId) ||
+            assignedStoreId <= 0 ||
+            assignedStoreId > 2147483647
+        ) {
+            throw createError(
+                'Aucune boutique associée à votre compte.',
+                403
+            );
+        }
+
+        if (
+            storeId !== null &&
+            storeId !== assignedStoreId
+        ) {
+            throw createError(
+                'Accès à une autre boutique interdit.',
+                403
+            );
+        }
+
+        storeId = assignedStoreId;
+    }
+
+    // Verification de l'appartenance de la boutique
+    // via les nouvelles procedures V3.
+
+    if (storeId !== null) {
+        const store = await StoreDAL.findById(
+            storeId,
+            companyId,
+            userId
+        );
+
+        if (!store) {
+            throw createError(
+                'Boutique introuvable ou inaccessible.',
+                404
+            );
+        }
+
+        if (
+            roleCode !== 'ADMIN' &&
+            !store.btEnabled
+        ) {
+            throw createError(
+                'Cette boutique est désactivée.',
+                403
+            );
+        }
+    }
+
+    // Ancienne signature DashboardDAL conservee
+    // jusqu'a la migration de ce module.
+
+    const stats = await DashboardDAL.getStats(
+        companyId,
+        storeId,
+        req.query.range
+    );
+
+    return res.json({
+        success: true,
+        data: stats
+    });
 });
 
-/**
- * GET /api/dashboard/superadmin
- * Compteurs globaux + liste des entreprises (réservé au SUPER_ADMIN).
- */
-exports.getSuperAdminStats = asyncHandler(async (req, res) => {
-  // 🛡️ SÉCURITÉ : On vérifie le rôle ici aussi (au cas où la route ne le ferait pas)
-  if (String(req.user.roleCode).toUpperCase() !== 'SUPER_ADMIN') {
-    return res.status(403).json({ 
-      success: false, 
-      message: 'Accès réservé au Super Administrateur.' 
-    });
-  }
+// =====================================================
+// 3. DASHBOARD SUPER ADMIN
+// =====================================================
 
-  const stats = await DashboardDAL.getStats(null, null, req.query.range);
-  res.json({ success: true, data: stats });
+exports.getSuperAdminStats = asyncHandler(async (req, res) => {
+    const roleCode = normalizeRole(
+        req.user?.roleCode
+    );
+
+    if (roleCode !== 'SUPER_ADMIN') {
+        throw createError(
+            'Accès réservé au Super Administrateur.',
+            403
+        );
+    }
+
+    // Contrat historique conserve provisoirement.
+    // Le DAL devra etre audite pour garantir que
+    // seules les statistiques plateforme sont exposees.
+
+    const stats = await DashboardDAL.getStats(
+        null,
+        null,
+        req.query.range
+    );
+
+    return res.json({
+        success: true,
+        data: stats
+    });
 });

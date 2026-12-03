@@ -1,4 +1,3 @@
-
 /**
  * @file storeRoutes.js
  * @description Routes de gestion des boutiques.
@@ -6,25 +5,68 @@
  */
 
 const router = require('express').Router();
+
 const ctrl = require('../controllers/storeController');
-const { protect, requireRole } = require('../middleware/authMiddleware');
+
+const {
+    protect,
+    requireRole
+} = require('../middleware/authMiddleware');
 
 router.use(protect);
 
 // Consultation des boutiques
-router.get('/company/:companyId', ctrl.getByCompany);
-router.get('/:storeId', ctrl.getOne);
-
-// Création et modification
-router.post('/', requireRole('SUPER_ADMIN', 'ADMIN'), ctrl.create);
-router.put('/:storeId', requireRole('SUPER_ADMIN', 'ADMIN'), ctrl.update);
-
-// Activation / désactivation logique (aucune suppression de données)
-router.patch('/:storeId/deactivate', requireRole('SUPER_ADMIN', 'ADMIN'), ctrl.deactivate);
-router.patch('/:storeId/activate', requireRole('SUPER_ADMIN', 'ADMIN'), ctrl.activate);
+router.get(
+    '/company/:companyId',
+    requireRole('ADMIN', 'MANAGER', 'CASHIER'),
+    ctrl.getByCompany
+);
 
 // Gestion des utilisateurs d'une boutique
-router.get('/:storeId/users', ctrl.listUsers);
-router.post('/:storeId/users', requireRole('SUPER_ADMIN', 'ADMIN'), ctrl.assignUser);
+router.get(
+    '/:storeId/users',
+    requireRole('ADMIN', 'MANAGER'),
+    ctrl.listUsers
+);
+
+router.post(
+    '/:storeId/users',
+    requireRole('ADMIN', 'MANAGER'),
+    ctrl.assignUser
+);
+
+// Activation et desactivation logique
+router.patch(
+    '/:storeId/deactivate',
+    requireRole('ADMIN'),
+    ctrl.deactivate
+);
+
+router.patch(
+    '/:storeId/activate',
+    requireRole('ADMIN'),
+    ctrl.activate
+);
+
+// Consultation individuelle
+router.get(
+    '/:storeId',
+    requireRole('ADMIN', 'MANAGER', 'CASHIER'),
+    ctrl.getOne
+);
+
+// Creation
+router.post(
+    '/',
+    requireRole('ADMIN'),
+    ctrl.create
+);
+
+// Modification
+router.put(
+    '/:storeId',
+    requireRole('ADMIN'),
+    ctrl.update
+);
 
 module.exports = router;

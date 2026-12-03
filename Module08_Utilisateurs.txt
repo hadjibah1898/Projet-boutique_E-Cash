@@ -1,0 +1,5645 @@
+
+========================================
+FICHIER : dal\userDAL.js
+========================================
+/**
+ * @file userDAL.js
+ * @description Couche d'accès aux données utilisateur.
+ * Base de données : GestionsBoutiquesV3.
+ * Accès exclusif via les procédures stockées.
+ * @module DAL/User
+ */
+
+"use strict";
+
+const bcrypt = require("bcrypt");
+const { sql, poolPromise } = require("../config/db");
+
+const BCRYPT_ROUNDS = 10;
+const SQL_ERR_MIN = 50000;
+const SQL_ERR_MAX = 59999;
+
+class UserDAL {
+  /* =====================================================
+     METHODES UTILITAIRES
+     ===================================================== */
+
+  static async _getRequest(transaction = null) {
+    if (transaction) {
+      return new sql.Request(transaction);
+    }
+
+    const pool = await poolPromise;
+
+    return pool.request();
+  }
+
+  static _mapSqlError(err) {
+    if (
+      err &&
+      typeof err.number === "number" &&
+      err.number >= SQL_ERR_MIN &&
+      err.number <= SQL_ERR_MAX
+    ) {
+      const wrapped = new Error(err.message);
+
+      wrapped.sqlNumber = err.number;
+
+      return wrapped;
+    }
+
+    return err;
+  }
+
+  static _requirePositiveInt(value, name) {
+    if (value === null || value === undefined || value === "") {
+      throw new Error(`${name} est obligatoire.`);
+    }
+
+    if (typeof value !== "number" && typeof value !== "string") {
+      throw new Error(`${name} doit être un entier strictement positif.`);
+    }
+
+    if (typeof value === "string" && !/^\d+$/.test(value.trim())) {
+      throw new Error(`${name} doit être un entier strictement positif.`);
+    }
+
+    const n = Number(value);
+
+    if (!Number.isInteger(n) || n <= 0 || n > 2147483647) {
+      throw new Error(`${name} doit être un entier strictement positif.`);
+    }
+
+    return n;
+  }
+
+  static _optionalPositiveInt(value, name) {
+    if (value === null || value === undefined) {
+      return null;
+    }
+
+    return UserDAL._requirePositiveInt(value, name);
+  }
+
+  static _cleanString(value, opts = {}) {
+    if (value === null || value === undefined) {
+      return null;
+    }
+
+    let s = String(value).trim();
+
+    if (s === "") {
+      return null;
+    }
+
+    if (opts.lower) {
+      s = s.toLowerCase();
+    }
+
+    if (opts.max && s.length > opts.max) {
+      throw new Error(`La valeur dépasse ${opts.max} caractères.`);
+    }
+
+    return s;
+  }
+
+  static _requireBoolean(value, name) {
+    if (value === true || value === 1) {
+      return true;
+    }
+
+    if (value === false || value === 0) {
+      return false;
+    }
+
+    throw new Error(`${name} doit être une valeur booléenne.`);
+  }
+
+  static _optionalBoolean(value, name) {
+    if (value === null || value === undefined) {
+      return null;
+    }
+
+    return UserDAL._requireBoolean(value, name);
+  }
+
+  static _validatePassword(password) {
+    if (typeof password !== "string" || password.length < 8) {
+      throw new Error("Le mot de passe doit contenir au moins 8 caractères.");
+    }
+
+    if (Buffer.byteLength(password, "utf8") > 72) {
+      throw new Error(
+        "Le mot de passe dépasse la limite de 72 octets de bcrypt.",
+      );
+    }
+  }
+
+  static async _hashPassword(password) {
+    UserDAL._validatePassword(password);
+
+    return bcrypt.hash(password, BCRYPT_ROUNDS);
+  }
+
+  static _validatePasswordHash(hash) {
+    if (
+      typeof hash !== "string" ||
+      !/^\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}$/.test(hash)
+    ) {
+      throw new Error("L’empreinte du mot de passe est invalide.");
+    }
+  }
+
+  /**
+   * Exécution centralisée des procédures stockées.
+   *
+   * Chaque paramètre contient :
+   * [nom, type SQL, valeur]
+   */
+  static async _execute(procedure, parameters = [], transaction = null) {
+    try {
+      const request = await UserDAL._getRequest(transaction);
+
+      for (const [name, type, value] of parameters) {
+        request.input(name, type, value === undefined ? null : value);
+      }
+
+      return await request.execute(`dbo.${procedure}`);
+    } catch (err) {
+      throw UserDAL._mapSqlError(err);
+    }
+  }
+
+  static _firstRow(result) {
+    return result?.recordset?.[0] || null;
+  }
+
+  static _rows(result) {
+    return result?.recordset || [];
+  }
+
+  /* =====================================================
+     COMPATIBILITE DES ROLES
+     ===================================================== */
+
+  static _mapRoleCode(code) {
+    if (!code) {
+      return null;
+    }
+
+    const normalized = String(code).toUpperCase();
+
+    if (normalized === "CAISSIER") {
+      return "CASHIER";
+    }
+
+    return normalized;
+  }
+
+  /* =====================================================
+     MAPPING DES UTILISATEURS
+     ===================================================== */
+
+  static _mapUtilisateur(row, { includePasswordHash = false } = {}) {
+    if (!row) {
+      return null;
+    }
+
+    // Ne jamais exposer automatiquement les empreintes.
+
+    const { vcMotDePasseHash, vcPasswordHash, ...safeRow } = row;
+
+    const mapped = {
+      ...safeRow,
+
+      userId: row.utilisateurId ?? null,
+
+      vcLastName: row.vcNom ?? null,
+
+      vcFirstName: row.vcPrenom ?? null,
+
+      vcEmail: row.vcEmail ?? null,
+
+      vcPhoneNumber: row.vcTelephone ?? null,
+
+      vcAddress: row.vcAdresse ?? null,
+
+      btIsActive: row.btActif === true || row.btActif === 1,
+
+      dtLastLogin: row.dtDerniereConnexion ?? null,
+
+      dtCreatedAt: row.dtCreation ?? null,
+
+      dtLastUpdated: row.dtLastUpdate ?? null,
+
+      // Compatibilité temporaire avec le frontend.
+      genderId: null,
+      genderCode: null,
+      vcPhotoUrl: null,
+    };
+
+    if ("entrepriseId" in row) {
+      mapped.companyId = row.entrepriseId;
+    }
+
+    if ("vcNomEntreprise" in row) {
+      mapped.vcCompanyName = row.vcNomEntreprise;
+    }
+
+    if ("utilisateurEntrepriseId" in row) {
+      mapped.userCompanyId = row.utilisateurEntrepriseId;
+    }
+
+    if ("boutiqueId" in row) {
+      mapped.storeId = row.boutiqueId;
+    }
+
+    if ("vcNomBoutique" in row) {
+      mapped.vcStoreName = row.vcNomBoutique;
+    }
+
+    if ("vcCodeBoutique" in row) {
+      mapped.vcStoreCode = row.vcCodeBoutique;
+    }
+
+    if ("utilisateurBoutiqueId" in row) {
+      mapped.userStoreId = row.utilisateurBoutiqueId;
+    }
+
+    if ("vcCodeRole" in row) {
+      mapped.roleCode = UserDAL._mapRoleCode(row.vcCodeRole);
+
+      mapped.vcRoleCode = mapped.roleCode;
+    }
+
+    if ("vcCodeRoleEntreprise" in row) {
+      mapped.companyRoleCode = UserDAL._mapRoleCode(row.vcCodeRoleEntreprise);
+    }
+
+    if ("vcCodeRoleGlobal" in row) {
+      mapped.globalRoleCode = UserDAL._mapRoleCode(row.vcCodeRoleGlobal);
+    }
+
+    if ("estEditeur" in row) {
+      mapped.estEditeur =
+        mapped.btIsActive && (row.estEditeur === true || row.estEditeur === 1);
+    }
+
+    // Usage interne exclusivement.
+
+    if (includePasswordHash) {
+      mapped.vcPasswordHash = vcMotDePasseHash ?? vcPasswordHash ?? null;
+    }
+
+    return mapped;
+  }
+
+  /* =====================================================
+     MAPPING DES INSCRIPTIONS
+     ===================================================== */
+
+  static _mapRegistration(row) {
+    if (!row) {
+      return null;
+    }
+
+    const { vcMotDePasseHash, vcPasswordHash, ...safeRow } = row;
+
+    const statusMap = {
+      EN_ATTENTE: "PENDING",
+      APPROUVE: "APPROVED",
+      REJETE: "REJECTED",
+    };
+
+    return {
+      ...safeRow,
+
+      registrationRequestId: row.inscriptionId ?? null,
+
+      userId: row.utilisateurId ?? null,
+
+      companyId: row.entrepriseId ?? null,
+
+      vcLastName: row.vcNom ?? null,
+
+      vcFirstName: row.vcPrenom ?? null,
+
+      vcPhoneNumber: row.vcTelephone ?? null,
+
+      vcCompanyName: row.vcNomEntreprise ?? row.vcNomEntrepriseDemandee ?? null,
+
+      vcStatus: statusMap[row.vcCodeStatut] ?? row.vcCodeStatut ?? null,
+
+      registrationRequestStatusId: row.statutInscriptionId ?? null,
+
+      dtRequestedAt: row.dtCreation ?? null,
+
+      processedByUserId: row.traiteParUserId ?? null,
+
+      vcRejectionReason:
+        row.vcCodeStatut === "REJETE" ? row.vcCommentaire : null,
+
+      isApproved: row.vcCodeStatut === "APPROUVE",
+    };
+  }
+
+  /* =====================================================
+     PREPARATION DES PARAMETRES UTILISATEUR
+     ===================================================== */
+
+  static async _prepareUserParameters(data = {}) {
+    const nom = UserDAL._cleanString(data.vcLastName, { max: 50 });
+
+    const prenom = UserDAL._cleanString(data.vcFirstName, { max: 50 });
+
+    const email = UserDAL._cleanString(data.vcEmail, { lower: true, max: 100 });
+
+    const telephone = UserDAL._cleanString(data.vcPhoneNumber, { max: 20 });
+
+    const adresse = UserDAL._cleanString(data.vcAddress, { max: 150 });
+
+    if (!nom) {
+      throw new Error("Le nom est obligatoire.");
+    }
+
+    if (!prenom) {
+      throw new Error("Le prénom est obligatoire.");
+    }
+
+    if (!email && !telephone) {
+      throw new Error("Un email ou un téléphone est obligatoire.");
+    }
+
+    const hash = await UserDAL._hashPassword(data.password);
+
+    return [
+      ["vcNom", sql.VarChar(50), nom],
+
+      ["vcPrenom", sql.VarChar(50), prenom],
+
+      ["vcMotDePasseHash", sql.VarChar(255), hash],
+
+      ["vcEmail", sql.VarChar(100), email],
+
+      ["vcTelephone", sql.VarChar(20), telephone],
+
+      ["vcAdresse", sql.VarChar(150), adresse],
+    ];
+  }
+
+  /* =====================================================
+     1. AUTHENTIFICATION
+     ===================================================== */
+
+  /**
+   * Recherche par email ou téléphone.
+   * Retourne le hash pour usage interne uniquement.
+   */
+
+  static async findByLoginIdentifier(identifier) {
+    const clean = UserDAL._cleanString(identifier);
+
+    if (!clean) {
+      return null;
+    }
+
+    const isEmail = clean.includes("@");
+
+    const email = isEmail
+      ? UserDAL._cleanString(clean, {
+          lower: true,
+          max: 100,
+        })
+      : null;
+
+    const telephone = !isEmail
+      ? UserDAL._cleanString(clean, {
+          max: 20,
+        })
+      : null;
+
+    const result = await UserDAL._execute(
+      "uspRechercherUtilisateurParIdentifiant",
+      [
+        ["vcEmail", sql.VarChar(100), email],
+
+        ["vcTelephone", sql.VarChar(20), telephone],
+      ],
+    );
+
+    return UserDAL._mapUtilisateur(UserDAL._firstRow(result), {
+      includePasswordHash: true,
+    });
+  }
+
+  static async comparePassword(candidate, hash) {
+    if (
+      typeof candidate !== "string" ||
+      !candidate ||
+      !hash ||
+      Buffer.byteLength(candidate, "utf8") > 72
+    ) {
+      return false;
+    }
+
+    return bcrypt.compare(candidate, hash);
+  }
+
+  static async updateLastLogin(userId) {
+    const id = UserDAL._requirePositiveInt(userId, "userId");
+
+    const result = await UserDAL._execute("uspActualiserDerniereConnexion", [
+      ["utilisateurId", sql.Int, id],
+    ]);
+
+    const row = UserDAL._firstRow(result);
+
+    return row?.lignesAffectees ?? result.rowsAffected?.[0] ?? 0;
+  }
+
+  /* =====================================================
+     2. CREATION D'UN UTILISATEUR
+     ===================================================== */
+
+  /**
+   * Crée uniquement l'identité utilisateur.
+   * Ne crée aucune affectation ni aucun rôle.
+   */
+
+  static async create(data, transaction = null) {
+    const parameters = await UserDAL._prepareUserParameters(data);
+
+    const result = await UserDAL._execute(
+      "uspCreerUtilisateur",
+      parameters,
+      transaction,
+    );
+
+    return UserDAL._mapUtilisateur(UserDAL._firstRow(result));
+  }
+
+  /* =====================================================
+     3. RECHERCHE PAR IDENTIFIANT
+     ===================================================== */
+
+  static async findById(userId) {
+    const id = UserDAL._requirePositiveInt(userId, "userId");
+
+    const result = await UserDAL._execute("uspObtenirUtilisateurParId", [
+      ["utilisateurId", sql.Int, id],
+    ]);
+
+    return UserDAL._mapUtilisateur(UserDAL._firstRow(result));
+  }
+
+  /* =====================================================
+     4. LISTE DE TOUS LES UTILISATEURS
+     ===================================================== */
+
+  static async listAll(requestedByUserId, btIsActive = null) {
+    const demandeurId = UserDAL._requirePositiveInt(
+      requestedByUserId,
+      "requestedByUserId",
+    );
+
+    const actif = UserDAL._optionalBoolean(btIsActive, "btIsActive");
+
+    const result = await UserDAL._execute("uspListerUtilisateurs", [
+      ["demandeurId", sql.Int, demandeurId],
+
+      ["btActif", sql.Bit, actif],
+    ]);
+
+    return UserDAL._rows(result).map((row) => UserDAL._mapUtilisateur(row));
+  }
+
+  /* =====================================================
+     5. LISTE DES UTILISATEURS PAR ENTREPRISE
+     ===================================================== */
+
+  static async listByCompany(companyId, requestedByUserId, btIsActive = null) {
+    const entrepriseId = UserDAL._requirePositiveInt(companyId, "companyId");
+
+    const demandeurId = UserDAL._requirePositiveInt(
+      requestedByUserId,
+      "requestedByUserId",
+    );
+
+    const actif = UserDAL._optionalBoolean(btIsActive, "btIsActive");
+
+    const result = await UserDAL._execute(
+      "uspListerUtilisateursParEntreprise",
+      [
+        ["demandeurId", sql.Int, demandeurId],
+
+        ["entrepriseId", sql.Int, entrepriseId],
+
+        ["btActif", sql.Bit, actif],
+      ],
+    );
+
+    return UserDAL._rows(result).map((row) => UserDAL._mapUtilisateur(row));
+  }
+
+  /* =====================================================
+     6. MODIFICATION DU PROFIL UTILISATEUR
+     ===================================================== */
+
+  static async update(
+    userId,
+    data,
+    transaction = null,
+    requestedByUserId = null,
+  ) {
+    const utilisateurId = UserDAL._requirePositiveInt(userId, "userId");
+
+    const demandeurId = UserDAL._requirePositiveInt(
+      requestedByUserId,
+      "requestedByUserId",
+    );
+
+    const d = data || {};
+
+    if (
+      d.password !== undefined ||
+      d.vcPasswordHash !== undefined ||
+      d.vcMotDePasseHash !== undefined
+    ) {
+      throw new Error(
+        "Utilisez la méthode dédiée à la modification du mot de passe.",
+      );
+    }
+
+    const result = await UserDAL._execute(
+      "uspModifierUtilisateur",
+      [
+        ["demandeurId", sql.Int, demandeurId],
+
+        ["utilisateurId", sql.Int, utilisateurId],
+
+        [
+          "vcNom",
+          sql.VarChar(50),
+          UserDAL._cleanString(d.vcLastName, { max: 50 }),
+        ],
+
+        [
+          "vcPrenom",
+          sql.VarChar(50),
+          UserDAL._cleanString(d.vcFirstName, { max: 50 }),
+        ],
+
+        [
+          "vcEmail",
+          sql.VarChar(100),
+          UserDAL._cleanString(d.vcEmail, { lower: true, max: 100 }),
+        ],
+
+        [
+          "vcTelephone",
+          sql.VarChar(20),
+          UserDAL._cleanString(d.vcPhoneNumber, { max: 20 }),
+        ],
+
+        [
+          "vcAdresse",
+          sql.VarChar(150),
+          UserDAL._cleanString(d.vcAddress, { max: 150 }),
+        ],
+      ],
+      transaction,
+    );
+
+    return UserDAL._mapUtilisateur(UserDAL._firstRow(result));
+  }
+
+  /* =====================================================
+     7. ACTIVATION / DESACTIVATION
+     ===================================================== */
+
+  /**
+   * Désactivation logique.
+   * Les données et affectations sont conservées.
+   */
+
+  static async setActive(userId, btIsActive, requestedByUserId) {
+    const utilisateurId = UserDAL._requirePositiveInt(userId, "userId");
+
+    const demandeurId = UserDAL._requirePositiveInt(
+      requestedByUserId,
+      "requestedByUserId",
+    );
+
+    const actif = UserDAL._requireBoolean(btIsActive, "btIsActive");
+
+    const result = await UserDAL._execute("uspModifierStatutUtilisateur", [
+      ["demandeurId", sql.Int, demandeurId],
+
+      ["utilisateurId", sql.Int, utilisateurId],
+
+      ["btActif", sql.Bit, actif],
+    ]);
+
+    return UserDAL._mapUtilisateur(UserDAL._firstRow(result));
+  }
+
+  /* =====================================================
+     8. CONTEXTE UTILISATEUR
+     ===================================================== */
+
+  /**
+   * Méthode existante conservée pour la compatibilité.
+   *
+   * Recordsets :
+   * 0 : entreprises
+   * 1 : boutiques
+   * 2 : rôles globaux
+   * 3 : permissions
+   */
+
+  static async getContext(userId) {
+    const id = UserDAL._requirePositiveInt(userId, "userId");
+
+    const [profile, ctxResult] = await Promise.all([
+      UserDAL.findById(id),
+
+      UserDAL._execute("uspObtenirContexteUtilisateur", [
+        ["utilisateurId", sql.Int, id],
+      ]),
+    ]);
+
+    return UserDAL._mapContext(profile, ctxResult.recordsets || []);
+  }
+
+  /* =====================================================
+     8.1. CONTEXTE D'AUTHENTIFICATION OPTIMISE
+     ===================================================== */
+
+  /**
+   * Un seul appel SQL pour l'authentification.
+   *
+   * Recordsets :
+   * 0 : profil avec hash
+   * 1 : entreprises
+   * 2 : boutiques
+   * 3 : rôles globaux
+   * 4 : permissions
+   *
+   * Usage interne exclusivement.
+   */
+
+  static async getAuthContext(userId) {
+    const id = UserDAL._requirePositiveInt(userId, "userId");
+
+    let result;
+
+    try {
+      result = await UserDAL._execute("uspObtenirContexteAuthentification", [
+        ["utilisateurId", sql.Int, id],
+      ]);
+    } catch (err) {
+      const sqlNumber = err.sqlNumber ?? err.number;
+
+      // Compte inexistant ou désactivé.
+
+      if (sqlNumber === 51005) {
+        return null;
+      }
+
+      // Habilitations incohérentes.
+
+      if (sqlNumber === 51006) {
+        const error = new Error("Les habilitations du compte sont invalides.");
+
+        error.status = 401;
+        error.sqlNumber = sqlNumber;
+
+        throw error;
+      }
+
+      // Les erreurs techniques restent visibles.
+
+      throw err;
+    }
+
+    const rs = result.recordsets || [];
+
+    if (rs.length !== 5) {
+      throw new Error(
+        "Le contexte d’authentification retourné par SQL Server est incomplet.",
+      );
+    }
+
+    const row = rs[0]?.[0];
+
+    if (!row) {
+      return null;
+    }
+
+    // Identifiants internes contenant le hash.
+
+    const credentials = UserDAL._mapUtilisateur(row, {
+      includePasswordHash: true,
+    });
+
+    if (!credentials || credentials.userId !== id || !credentials.btIsActive) {
+      return null;
+    }
+
+    UserDAL._validatePasswordHash(credentials.vcPasswordHash);
+
+    // Profil public sans hash.
+
+    const profile = UserDAL._mapUtilisateur(row);
+
+    // Réutilisation du mapping commun.
+
+    const context = UserDAL._mapContext(profile, rs.slice(1));
+
+    return {
+      credentials,
+      context,
+    };
+  }
+
+  /* =====================================================
+     8.2. MAPPING COMMUN DU CONTEXTE
+     ===================================================== */
+
+  /**
+   * Aucun appel SQL.
+   * Traitement exclusivement en mémoire.
+   */
+
+  static _mapContext(profile, rs) {
+    if (!profile || !profile.btIsActive) {
+      const error = new Error("Le compte est introuvable ou désactivé.");
+
+      error.status = 401;
+
+      throw error;
+    }
+
+    if (!Array.isArray(rs) || rs.length < 4) {
+      throw new Error(
+        "Le contexte utilisateur retourné par SQL Server est incomplet.",
+      );
+    }
+
+    /* ENTREPRISES */
+
+    const companies = (rs[0] || []).map((c) => ({
+      userCompanyId: c.utilisateurEntrepriseId,
+
+      companyId: c.entrepriseId,
+
+      vcCompanyName: c.vcNomEntreprise,
+
+      roleId: c.roleId,
+
+      roleCode: UserDAL._mapRoleCode(c.vcCodeRole),
+
+      companyRoleCode: UserDAL._mapRoleCode(c.vcCodeRole),
+
+      vcCodeRole: c.vcCodeRole,
+
+      vcRole: c.vcRole,
+    }));
+
+    if (companies.length > 1) {
+      const error = new Error(
+        "Un utilisateur ne peut appartenir à plusieurs entreprises actives.",
+      );
+
+      error.status = 401;
+
+      throw error;
+    }
+
+    /* BOUTIQUES */
+
+    const stores = (rs[1] || []).map((s) => ({
+      userStoreId: s.utilisateurBoutiqueId,
+
+      storeId: s.boutiqueId,
+
+      companyId: s.entrepriseId,
+
+      vcStoreName: s.vcNomBoutique,
+
+      vcStoreCode: s.vcCodeBoutique,
+
+      roleId: s.roleId,
+
+      roleCode: UserDAL._mapRoleCode(s.vcCodeRole),
+
+      storeRoleCode: UserDAL._mapRoleCode(s.vcCodeRole),
+
+      vcCodeRole: s.vcCodeRole,
+    }));
+
+    const companyIds = new Set(companies.map((c) => c.companyId));
+
+    if (stores.some((s) => !companyIds.has(s.companyId))) {
+      const error = new Error(
+        "Une affectation boutique est incohérente avec l’entreprise.",
+      );
+
+      error.status = 401;
+
+      throw error;
+    }
+
+    /* ROLES GLOBAUX */
+
+    const globalRoles = (rs[2] || [])
+      .filter((g) => g.btPlateforme === true || g.btPlateforme === 1)
+      .map((g) => ({
+        userGlobalRoleId: g.utilisateurRoleGlobalId,
+
+        roleId: g.roleId,
+
+        globalRoleCode: UserDAL._mapRoleCode(g.vcCodeRoleGlobal),
+
+        vcRole: g.vcRole,
+
+        estEditeur:
+          (g.estEditeur === true || g.estEditeur === 1) &&
+          g.vcCodeRoleGlobal === "SUPER_ADMIN",
+      }));
+
+    const superAdminRole = globalRoles.find(
+      (g) => g.globalRoleCode === "SUPER_ADMIN" && g.estEditeur,
+    );
+
+    const globalRole = superAdminRole || globalRoles[0] || null;
+
+    /* PERMISSIONS */
+
+    const permissions = (rs[3] || []).map((p) => ({
+      companyId: p.entrepriseId ?? null,
+
+      roleId: p.roleId,
+
+      permissionId: p.permissionId,
+
+      permissionCode: p.vcCodePermission,
+
+      vcPermissionCode: p.vcCodePermission,
+
+      vcPermission: p.vcPermission,
+
+      vcModule: p.vcModule,
+
+      btPlateforme: p.btPlateforme === true || p.btPlateforme === 1,
+    }));
+
+    /* CAPACITES UTILISATEUR */
+
+    const roleCodes = new Set();
+
+    globalRoles.forEach((g) => {
+      if (g.globalRoleCode) {
+        roleCodes.add(g.globalRoleCode);
+      }
+    });
+
+    companies.forEach((c) => {
+      if (c.roleCode) {
+        roleCodes.add(c.roleCode);
+      }
+    });
+
+    stores.forEach((s) => {
+      if (s.roleCode) {
+        roleCodes.add(s.roleCode);
+      }
+    });
+
+    const capabilities = {
+      isSuperAdmin: Boolean(superAdminRole),
+
+      isAdmin: companies.some((c) => c.roleCode === "ADMIN"),
+
+      isManager: companies.some((c) => c.roleCode === "MANAGER"),
+
+      isCashier: companies.some((c) => c.roleCode === "CASHIER"),
+
+      estEditeur: Boolean(superAdminRole),
+
+      roleCodes: Array.from(roleCodes),
+    };
+
+    return {
+      profile,
+      companies,
+      stores,
+      globalRole,
+      globalRoles,
+      permissions,
+      capabilities,
+
+      estEditeur: Boolean(superAdminRole),
+    };
+  }
+
+  /* =====================================================
+     9. DEMANDE D'INSCRIPTION ADMINISTRATEUR
+     ===================================================== */
+
+  /**
+   * Inscription publique réservée aux futurs ADMIN.
+   * Création d'une nouvelle entreprise uniquement.
+   */
+
+  static async requestAdminRegistration(data = {}) {
+    if (data.companyId != null || data.entrepriseId != null) {
+      const error = new Error(
+        "Le rattachement public à une entreprise existante est interdit.",
+      );
+
+      error.status = 400;
+
+      throw error;
+    }
+
+    const nomEntreprise = UserDAL._cleanString(data.vcCompanyName, { max: 60 });
+
+    if (!nomEntreprise) {
+      const error = new Error(
+        "Le nom de la nouvelle entreprise est obligatoire.",
+      );
+
+      error.status = 400;
+
+      throw error;
+    }
+
+    const parameters = await UserDAL._prepareUserParameters(data);
+
+    // La procédure ne possède pas vcAdresse.
+
+    const inscriptionParameters = parameters.filter(
+      ([name]) => name !== "vcAdresse",
+    );
+
+    const result = await UserDAL._execute(
+      "uspDemanderInscriptionAdministrateur",
+      [
+        ...inscriptionParameters,
+
+        ["entrepriseId", sql.Int, null],
+
+        ["vcNomEntrepriseDemandee", sql.VarChar(60), nomEntreprise],
+      ],
+    );
+
+    return UserDAL._mapRegistration(UserDAL._firstRow(result));
+  }
+
+  /* =====================================================
+     10. LISTE DES INSCRIPTIONS EN ATTENTE
+     ===================================================== */
+
+  static async getPendingAdminRegistrations(requestedByUserId) {
+    const demandeurId = UserDAL._requirePositiveInt(
+      requestedByUserId,
+      "requestedByUserId",
+    );
+
+    const result = await UserDAL._execute("uspListerInscriptionsEnAttente", [
+      ["demandeurId", sql.Int, demandeurId],
+    ]);
+
+    return UserDAL._rows(result).map((row) => UserDAL._mapRegistration(row));
+  }
+
+  /* =====================================================
+     11. VALIDATION / REJET D'UNE INSCRIPTION
+     ===================================================== */
+
+  static async processAdminRegistration({
+    registrationRequestId,
+    superAdminUserId,
+    isApproved,
+    vcRejectionReason = null,
+    vcCommentaire = null,
+  } = {}) {
+    const inscriptionId = UserDAL._requirePositiveInt(
+      registrationRequestId,
+      "registrationRequestId",
+    );
+
+    const demandeurId = UserDAL._requirePositiveInt(
+      superAdminUserId,
+      "superAdminUserId",
+    );
+
+    const approuve = UserDAL._requireBoolean(isApproved, "isApproved");
+
+    const commentaire = UserDAL._cleanString(
+      vcCommentaire ?? vcRejectionReason,
+      { max: 250 },
+    );
+
+    if (!approuve && !commentaire) {
+      throw new Error("Le motif du rejet est obligatoire.");
+    }
+
+    const result = await UserDAL._execute(
+      "uspTraiterInscriptionAdministrateur",
+      [
+        ["inscriptionId", sql.Int, inscriptionId],
+
+        ["demandeurId", sql.Int, demandeurId],
+
+        ["btApprouve", sql.Bit, approuve],
+
+        ["vcCommentaire", sql.NVarChar(250), commentaire],
+      ],
+    );
+
+    // L'initialisation de l'entreprise peut
+    // produire un recordset intermédiaire.
+
+    const recordsets = result.recordsets || [];
+
+    let row = null;
+
+    for (let i = recordsets.length - 1; i >= 0; i--) {
+      row = recordsets[i].find(
+        (item) =>
+          item.inscriptionId === inscriptionId &&
+          item.vcCodeStatut !== undefined,
+      );
+
+      if (row) {
+        break;
+      }
+    }
+
+    if (!row) {
+      throw new Error(
+        "Le résultat du traitement de l’inscription est introuvable.",
+      );
+    }
+
+    return UserDAL._mapRegistration(row);
+  }
+
+  /* =====================================================
+     12. RECHERCHE D'UNE INSCRIPTION EN ATTENTE
+     ===================================================== */
+
+  static async findPendingRegistrationByUserId(userId) {
+    const id = UserDAL._requirePositiveInt(userId, "userId");
+
+    const result = await UserDAL._execute("uspRechercherInscriptionEnAttente", [
+      ["utilisateurId", sql.Int, id],
+    ]);
+
+    return UserDAL._mapRegistration(UserDAL._firstRow(result));
+  }
+
+  /* =====================================================
+     13. LISTE DES UTILISATEURS DESACTIVES
+     ===================================================== */
+
+  static async getDeletedUsers(
+    requestedByUserId,
+    companyId = null,
+    storeId = null,
+  ) {
+    const demandeurId = UserDAL._requirePositiveInt(
+      requestedByUserId,
+      "requestedByUserId",
+    );
+
+    const entrepriseId = UserDAL._optionalPositiveInt(companyId, "companyId");
+
+    const boutiqueId = UserDAL._optionalPositiveInt(storeId, "storeId");
+
+    const result = await UserDAL._execute("uspListerUtilisateursDesactives", [
+      ["demandeurId", sql.Int, demandeurId],
+
+      ["entrepriseId", sql.Int, entrepriseId],
+
+      ["boutiqueId", sql.Int, boutiqueId],
+    ]);
+
+    return UserDAL._rows(result).map((row) => UserDAL._mapUtilisateur(row));
+  }
+
+  /* =====================================================
+     14. CREATION D'UN GERANT
+     ===================================================== */
+
+  static async createManagerAndAssign(data = {}) {
+    const demandeurId = UserDAL._requirePositiveInt(
+      data.createdByUserId,
+      "createdByUserId",
+    );
+
+    const entrepriseId = UserDAL._requirePositiveInt(
+      data.companyId,
+      "companyId",
+    );
+
+    const boutiqueId = UserDAL._requirePositiveInt(data.storeId, "storeId");
+
+    const parameters = await UserDAL._prepareUserParameters(data);
+
+    const result = await UserDAL._execute("uspCreerGerant", [
+      ["demandeurId", sql.Int, demandeurId],
+
+      ["entrepriseId", sql.Int, entrepriseId],
+
+      ["boutiqueId", sql.Int, boutiqueId],
+
+      ...parameters,
+    ]);
+
+    return UserDAL._mapUtilisateur(UserDAL._firstRow(result));
+  }
+
+  /* =====================================================
+     15. CREATION D'UN CAISSIER
+     ===================================================== */
+
+  static async createCashierAndAssign(data = {}) {
+    const demandeurId = UserDAL._requirePositiveInt(
+      data.createdByUserId,
+      "createdByUserId",
+    );
+
+    const boutiqueId = UserDAL._requirePositiveInt(data.storeId, "storeId");
+
+    const parameters = await UserDAL._prepareUserParameters(data);
+
+    const result = await UserDAL._execute("uspCreerCaissier", [
+      ["demandeurId", sql.Int, demandeurId],
+
+      ["boutiqueId", sql.Int, boutiqueId],
+
+      ...parameters,
+    ]);
+
+    return UserDAL._mapUtilisateur(UserDAL._firstRow(result));
+  }
+
+  /**
+   * Alias de compatibilité avec l'ancien contrôleur.
+   */
+
+  static async createCashier(data, createdByUserId, storeId) {
+    return UserDAL.createCashierAndAssign({
+      ...(data || {}),
+      createdByUserId,
+      storeId,
+    });
+  }
+
+  /* =====================================================
+     16. RECUPERATION INTERNE DES IDENTIFIANTS
+     ===================================================== */
+
+  /**
+   * Méthode existante conservée.
+   * Utilisée notamment par la gestion des mots de passe.
+   */
+
+  static async findCredentialsById(userId) {
+    const id = UserDAL._requirePositiveInt(userId, "userId");
+
+    const profile = await UserDAL.findById(id);
+
+    if (!profile) {
+      return null;
+    }
+
+    const identifier = profile.vcEmail || profile.vcPhoneNumber;
+
+    if (!identifier) {
+      return null;
+    }
+
+    const credentials = await UserDAL.findByLoginIdentifier(identifier);
+
+    if (!credentials || Number(credentials.userId) !== id) {
+      return null;
+    }
+
+    return credentials;
+  }
+
+  /* =====================================================
+     17. MODIFICATION VOLONTAIRE DU MOT DE PASSE
+     ===================================================== */
+
+  static async changePassword(userId, currentPassword, newPassword) {
+    const id = UserDAL._requirePositiveInt(userId, "userId");
+
+    UserDAL._validatePassword(newPassword);
+
+    const user = await UserDAL.findCredentialsById(id);
+
+    if (!user || !user.btIsActive) {
+      throw new Error("Le compte est introuvable ou désactivé.");
+    }
+
+    const passwordValid = await UserDAL.comparePassword(
+      currentPassword,
+      user.vcPasswordHash,
+    );
+
+    if (!passwordValid) {
+      throw new Error("L’ancien mot de passe est incorrect.");
+    }
+
+    const samePassword = await UserDAL.comparePassword(
+      newPassword,
+      user.vcPasswordHash,
+    );
+
+    if (samePassword) {
+      throw new Error(
+        "Le nouveau mot de passe doit être différent de l’ancien.",
+      );
+    }
+
+    const newPasswordHash = await UserDAL._hashPassword(newPassword);
+
+    const result = await UserDAL._execute("uspModifierMotDePasse", [
+      ["utilisateurId", sql.Int, id],
+
+      ["vcAncienMotDePasseHash", sql.VarChar(255), user.vcPasswordHash],
+
+      ["vcNouveauMotDePasseHash", sql.VarChar(255), newPasswordHash],
+    ]);
+
+    const row = UserDAL._firstRow(result);
+
+    if (!row) {
+      throw new Error("Le résultat de la modification est introuvable.");
+    }
+
+    return {
+      ...row,
+
+      userId: row.utilisateurId,
+
+      success:
+        row.btMotDePasseModifie === true || row.btMotDePasseModifie === 1,
+
+      message: row.vcMessage,
+    };
+  }
+
+  /* =====================================================
+     18. REINITIALISATION DU MOT DE PASSE
+     ===================================================== */
+
+  /**
+   * À appeler uniquement après validation complète
+   * du jeton de réinitialisation.
+   *
+   * Ne jamais accepter le hash depuis le frontend.
+   */
+
+  static async resetPassword(userId, email, currentPasswordHash, newPassword) {
+    const id = UserDAL._requirePositiveInt(userId, "userId");
+
+    const vcEmail = UserDAL._cleanString(email, { lower: true, max: 100 });
+
+    if (!vcEmail) {
+      throw new Error("L’adresse email est obligatoire.");
+    }
+
+    UserDAL._validatePasswordHash(currentPasswordHash);
+
+    UserDAL._validatePassword(newPassword);
+
+    const samePassword = await UserDAL.comparePassword(
+      newPassword,
+      currentPasswordHash,
+    );
+
+    if (samePassword) {
+      throw new Error(
+        "Le nouveau mot de passe doit être différent de l’ancien.",
+      );
+    }
+
+    const newPasswordHash = await UserDAL._hashPassword(newPassword);
+
+    const result = await UserDAL._execute("uspReinitialiserMotDePasse", [
+      ["utilisateurId", sql.Int, id],
+
+      ["vcEmail", sql.VarChar(100), vcEmail],
+
+      ["vcAncienMotDePasseHash", sql.VarChar(255), currentPasswordHash],
+
+      ["vcNouveauMotDePasseHash", sql.VarChar(255), newPasswordHash],
+    ]);
+
+    const row = UserDAL._firstRow(result);
+
+    if (!row) {
+      throw new Error("Le résultat de la réinitialisation est introuvable.");
+    }
+
+    return {
+      ...row,
+
+      userId: row.utilisateurId,
+
+      success:
+        row.btMotDePasseReinitialise === true ||
+        row.btMotDePasseReinitialise === 1,
+
+      message: row.vcMessage,
+    };
+  }
+}
+
+module.exports = UserDAL;
+
+
+========================================
+FICHIER : dal\userCompanyDAL.js
+========================================
+/**
+ * @file userCompanyDAL.js
+ *
+ * @description Gestion des affectations des utilisateurs
+ * aux entreprises dans GestionsBoutiquesV3.
+ *
+ * REGLES METIER :
+ *
+ * - Un utilisateur ordinaire appartient a une seule entreprise.
+ * - Une entreprise possede un seul ADMIN.
+ * - Le SUPER_ADMIN dispose d'un role global.
+ * - Aucun rattachement public a une entreprise existante.
+ * - Les affectations sont realisees par les procedures
+ *   specialisees de creation des comptes.
+ *
+ * PROCEDURES UTILISEES INDIRECTEMENT VIA UserDAL :
+ *
+ * - uspObtenirContexteUtilisateur
+ * - uspListerUtilisateursParEntreprise
+ *
+ * PROCEDURES SPECIALISEES POUR LES AFFECTATIONS :
+ *
+ * - uspTraiterInscriptionAdministrateur
+ * - uspCreerGerant
+ * - uspCreerCaissier
+ *
+ * Aucun SQL inline.
+ * Aucun acces direct aux tables.
+ *
+ * @module DAL/UserCompany
+ */
+
+"use strict";
+
+const UserDAL = require("./userDAL");
+
+class UserCompanyDAL {
+
+  /* =====================================================
+     1. VALIDATION DES IDENTIFIANTS
+     ===================================================== */
+
+  static _requirePositiveInt(value, name) {
+
+    if (
+      value === null ||
+      value === undefined ||
+      (
+        typeof value !== "number" &&
+        typeof value !== "string"
+      )
+    ) {
+      const error = new Error(
+        `${name} est obligatoire.`
+      );
+
+      error.status = 400;
+
+      throw error;
+    }
+
+    if (
+      typeof value === "string" &&
+      !/^\d+$/.test(value.trim())
+    ) {
+      const error = new Error(
+        `${name} doit être un entier positif.`
+      );
+
+      error.status = 400;
+
+      throw error;
+    }
+
+    const id = Number(value);
+
+    if (
+      !Number.isInteger(id) ||
+      id <= 0 ||
+      id > 2147483647
+    ) {
+      const error = new Error(
+        `${name} doit être un entier positif valide.`
+      );
+
+      error.status = 400;
+
+      throw error;
+    }
+
+    return id;
+  }
+
+  /* =====================================================
+     2. NORMALISATION DES ROLES
+
+     SQL Server : CAISSIER
+     Frontend actuel : CASHIER
+     ===================================================== */
+
+  static _normalizeRole(value) {
+
+    const role = String(value || "")
+      .trim()
+      .toUpperCase();
+
+    return role === "CAISSIER"
+      ? "CASHIER"
+      : role;
+  }
+
+  /* =====================================================
+     3. GESTION DES OPERATIONS NON DISPONIBLES
+     ===================================================== */
+
+  static _operationUnavailable(message) {
+
+    const error = new Error(message);
+
+    error.status = 501;
+
+    error.code = "OPERATION_NOT_AVAILABLE";
+
+    return error;
+  }
+
+  /* =====================================================
+     4. AFFECTATION GENERIQUE A UNE ENTREPRISE
+
+     Cette methode est conservee pour la compatibilite
+     avec les anciens appels du backend.
+
+     Elle ne doit plus permettre une affectation libre.
+
+     Les affectations sont realisees par :
+
+     - uspTraiterInscriptionAdministrateur
+     - uspCreerGerant
+     - uspCreerCaissier
+     ===================================================== */
+
+  static async assign(data = {}) {
+
+    throw UserCompanyDAL._operationUnavailable(
+      "L'affectation directe à une entreprise n'est pas autorisée. " +
+      "Utilisez le parcours de création de compte correspondant."
+    );
+  }
+
+  /* =====================================================
+     5. ROLES ACTIFS D'UN UTILISATEUR
+
+     Reutilisation de UserDAL.getContext().
+
+     La consultation est reservee a l'utilisateur
+     lui-meme ou a un administrateur autorise.
+     ===================================================== */
+
+  static async getRoles(
+    userId,
+    companyId,
+    requestedByUserId = null
+  ) {
+
+    const utilisateurId =
+      UserCompanyDAL._requirePositiveInt(
+        userId,
+        "userId"
+      );
+
+    const entrepriseId =
+      UserCompanyDAL._requirePositiveInt(
+        companyId,
+        "companyId"
+      );
+
+    const demandeurId =
+      UserCompanyDAL._requirePositiveInt(
+        requestedByUserId,
+        "requestedByUserId"
+      );
+
+    /* Verification du demandeur. */
+
+    const demandeur =
+      await UserDAL.getContext(demandeurId);
+
+    if (
+      !demandeur ||
+      !demandeur.profile?.btIsActive
+    ) {
+      const error = new Error(
+        "Le demandeur est introuvable ou désactivé."
+      );
+
+      error.status = 403;
+
+      throw error;
+    }
+
+    /* Verification du role global. */
+
+    const isSuperAdmin =
+      demandeur.capabilities?.isSuperAdmin === true &&
+      demandeur.estEditeur === true &&
+      demandeur.globalRole?.globalRoleCode ===
+        "SUPER_ADMIN";
+
+    /* Verification de l'administrateur de l'entreprise. */
+
+    const isCompanyAdmin =
+      (demandeur.companies || []).some(
+        (company) =>
+          Number(company.companyId) === entrepriseId &&
+          UserCompanyDAL._normalizeRole(
+            company.roleCode
+          ) === "ADMIN"
+      );
+
+    const isSelf =
+      demandeurId === utilisateurId;
+
+    const belongsToCompany =
+      (demandeur.companies || []).some(
+        (company) =>
+          Number(company.companyId) === entrepriseId
+      );
+
+    /* Controle des autorisations. */
+
+    if (
+      !isSuperAdmin &&
+      !isCompanyAdmin &&
+      !(isSelf && belongsToCompany)
+    ) {
+      const error = new Error(
+        "Vous ne pouvez pas consulter cette affectation."
+      );
+
+      error.status = 403;
+
+      throw error;
+    }
+
+    /*
+     * Pour un ADMIN consultant un autre utilisateur,
+     * verification de son appartenance a l'entreprise
+     * via la procedure SQL autorisee.
+     */
+
+    if (!isSuperAdmin && !isSelf) {
+
+      const utilisateurs =
+        await UserDAL.listByCompany(
+          entrepriseId,
+          demandeurId,
+          true
+        );
+
+      const utilisateurAutorise =
+        utilisateurs.some(
+          (user) =>
+            Number(user.userId) === utilisateurId
+        );
+
+      if (!utilisateurAutorise) {
+        return [];
+      }
+    }
+
+    /* Recuperation du contexte de l'utilisateur cible. */
+
+    const context = isSelf
+      ? demandeur
+      : await UserDAL.getContext(utilisateurId);
+
+    if (
+      !context ||
+      !context.profile?.btIsActive
+    ) {
+      return [];
+    }
+
+    /* Retour uniquement des roles de l'entreprise. */
+
+    return (context.companies || [])
+
+      .filter(
+        (company) =>
+          Number(company.companyId) === entrepriseId
+      )
+
+      .map((company) => ({
+
+        userCompanyId:
+          company.userCompanyId,
+
+        userId:
+          utilisateurId,
+
+        companyId:
+          company.companyId,
+
+        vcCompanyName:
+          company.vcCompanyName,
+
+        roleId:
+          company.roleId,
+
+        roleCode:
+          UserCompanyDAL._normalizeRole(
+            company.roleCode
+          ),
+
+        roleName:
+          company.vcRole ?? null,
+
+        dtAssignedAt:
+          company.dtAssignedAt ??
+          company.dtAttribution ??
+          null,
+
+        btEnabled:
+          true
+
+      }));
+  }
+
+  /* =====================================================
+     6. LISTE DES UTILISATEURS D'UNE ENTREPRISE
+
+     Reutilisation de :
+
+     UserDAL.listByCompany()
+
+     Procedure SQL :
+
+     uspListerUtilisateursParEntreprise
+
+     Les autorisations sont controlees par SQL Server.
+     ===================================================== */
+
+  static async listUsers(
+    companyId,
+    requestedByUserId = null,
+    btIsActive = null
+  ) {
+
+    const entrepriseId =
+      UserCompanyDAL._requirePositiveInt(
+        companyId,
+        "companyId"
+      );
+
+    const demandeurId =
+      UserCompanyDAL._requirePositiveInt(
+        requestedByUserId,
+        "requestedByUserId"
+      );
+
+    if (
+      btIsActive !== null &&
+      btIsActive !== true &&
+      btIsActive !== false &&
+      btIsActive !== 1 &&
+      btIsActive !== 0
+    ) {
+      const error = new Error(
+        "Le filtre de statut est invalide."
+      );
+
+      error.status = 400;
+
+      throw error;
+    }
+
+    const utilisateurs =
+      await UserDAL.listByCompany(
+        entrepriseId,
+        demandeurId,
+        btIsActive
+      );
+
+    return utilisateurs.map((user) => ({
+
+      ...user,
+
+      userCompanyId:
+        user.userCompanyId ??
+        user.utilisateurEntrepriseId ??
+        null,
+
+      userId:
+        user.userId,
+
+      companyId:
+        user.companyId ?? entrepriseId,
+
+      roleId:
+        user.roleId,
+
+      roleCode:
+        UserCompanyDAL._normalizeRole(
+          user.roleCode
+        ),
+
+      roleName:
+        user.vcRole ?? null,
+
+      dtAssignedAt:
+        user.dtAssignedAt ??
+        user.dtAttribution ??
+        null
+
+    }));
+  }
+
+  /* =====================================================
+     7. REVOCATION D'UNE AFFECTATION
+
+     La revocation directe est desactivee provisoirement.
+
+     La desactivation d'un compte doit passer par :
+
+     UserDAL.setActive()
+
+     Procedure :
+
+     uspModifierStatutUtilisateur
+
+     Une revocation et une desactivation sont deux
+     operations metier differentes.
+
+     Aucune affectation historique n'est supprimee.
+     ===================================================== */
+
+  static async revoke(
+    userCompanyId,
+    requestedByUserId = null
+  ) {
+
+    throw UserCompanyDAL._operationUnavailable(
+      "La révocation directe d'une affectation n'est pas disponible. " +
+      "La désactivation d'un compte doit passer par le module utilisateur."
+    );
+  }
+}
+
+module.exports = UserCompanyDAL;
+
+========================================
+FICHIER : dal\userStoreDAL.js
+========================================
+/**
+ * @file userStoreDAL.js
+ * @description Gestion des affectations utilisateur-boutique.
+ *
+ * Base de donnees : GestionsBoutiquesV3.
+ *
+ * Acces exclusif aux donnees via les procedures stockees.
+ *
+ * Regles metier :
+ * - Un MANAGER appartient a une seule boutique.
+ * - Un CAISSIER appartient a une seule boutique.
+ * - ADMIN : gestion des affectations de son entreprise.
+ * - MANAGER : gestion des caissiers de sa boutique.
+ * - Conservation des affectations historiques.
+ *
+ * @module DAL/UserStore
+ */
+
+const { sql, poolPromise } = require('../config/db');
+const UserDAL = require('./userDAL');
+
+class UserStoreDAL {
+
+  // ==========================================================
+  // 1. OUTILS INTERNES
+  // ==========================================================
+
+  /**
+   * Recupere une requete SQL Server.
+   */
+  static async _getRequest(transaction = null) {
+    if (transaction) {
+      return new sql.Request(transaction);
+    }
+
+    const pool = await poolPromise;
+
+    return pool.request();
+  }
+
+  /**
+   * Valide un identifiant entier positif.
+   */
+  static _requirePositiveInt(value, name) {
+    const validType =
+      typeof value === 'number' ||
+      typeof value === 'string';
+
+    if (
+      !validType ||
+      (
+        typeof value === 'string' &&
+        !/^\d+$/.test(value.trim())
+      )
+    ) {
+      const error = new Error(
+        `${name} doit etre un entier positif.`
+      );
+
+      error.status = 400;
+
+      throw error;
+    }
+
+    const parsed = Number(value);
+
+    if (
+      !Number.isInteger(parsed) ||
+      parsed <= 0 ||
+      parsed > 2147483647
+    ) {
+      const error = new Error(
+        `${name} doit etre un entier positif valide.`
+      );
+
+      error.status = 400;
+
+      throw error;
+    }
+
+    return parsed;
+  }
+
+  /**
+   * Valide un filtre booleen facultatif.
+   */
+  static _optionalBoolean(value) {
+    if (value === null || value === undefined) {
+      return null;
+    }
+
+    if (value === true || value === 1) {
+      return true;
+    }
+
+    if (value === false || value === 0) {
+      return false;
+    }
+
+    const error = new Error(
+      'Le filtre du statut doit etre un booleen.'
+    );
+
+    error.status = 400;
+
+    throw error;
+  }
+
+  /**
+   * Normalise les roles pour conserver la compatibilite
+   * avec le backend et le frontend existants.
+   */
+  static _normalizeRole(roleCode) {
+    const code = String(roleCode || '')
+      .trim()
+      .toUpperCase();
+
+    if (code === 'CAISSIER') {
+      return 'CASHIER';
+    }
+
+    return code || null;
+  }
+
+  /**
+   * Transforme les erreurs SQL en erreurs applicatives.
+   */
+  static _mapSqlError(err) {
+    const sqlNumber = Number(
+      err?.sqlNumber ??
+      err?.number ??
+      err?.originalError?.info?.number
+    );
+
+    if (
+      !Number.isInteger(sqlNumber) ||
+      sqlNumber < 50000 ||
+      sqlNumber >= 60000
+    ) {
+      return err;
+    }
+
+    const clean = new Error(err.message);
+
+    clean.sqlNumber = sqlNumber;
+
+    const badRequestCodes = [
+      51210,
+      51211,
+      51220,
+      51221,
+      51222,
+      51240,
+      51241,
+      51260,
+      51261,
+      51262,
+      51263,
+      51264
+    ];
+
+    const forbiddenCodes = [
+      51212,
+      51213,
+      51223,
+      51224,
+      51225,
+      51228,
+      51229,
+      51242,
+      51243,
+      51244,
+      51247,
+      51248,
+      51266,
+      51267,
+      51269
+    ];
+
+    const conflictCodes = [
+      51214,
+      51226,
+      51227,
+      51230,
+      51231,
+      51245,
+      51246,
+      51249,
+      51250,
+      51251,
+      51252,
+      51268,
+      51270,
+      51271
+    ];
+
+    if (badRequestCodes.includes(sqlNumber)) {
+      clean.status = 400;
+
+    } else if (forbiddenCodes.includes(sqlNumber)) {
+      clean.status = 403;
+
+    } else if (conflictCodes.includes(sqlNumber)) {
+      clean.status = 409;
+
+    } else if (sqlNumber === 51265) {
+      clean.status = 503;
+
+    } else if (
+      sqlNumber === 51272 ||
+      sqlNumber === 51273
+    ) {
+      clean.status = 500;
+    }
+
+    return clean;
+  }
+
+  /**
+   * Transforme une ligne SQL V3 vers le format
+   * attendu par le backend existant.
+   */
+  static _mapUserStore(row) {
+    if (!row) {
+      return null;
+    }
+
+    const {
+      vcMotDePasseHash,
+      vcPasswordHash,
+      ...safeRow
+    } = row;
+
+    const roleCode = UserStoreDAL._normalizeRole(
+      row.vcCodeRole ?? row.roleCode
+    );
+
+    const userId =
+      row.utilisateurId ??
+      row.userId ??
+      null;
+
+    const storeId =
+      row.boutiqueId ??
+      row.storeId ??
+      null;
+
+    const companyId =
+      row.entrepriseId ??
+      row.companyId ??
+      null;
+
+    const userStoreId =
+      row.utilisateurBoutiqueId ??
+      row.userStoreId ??
+      null;
+
+    const userActive =
+      row.btIsActive ??
+      row.btActif;
+
+    const assignmentActive =
+      row.btAffectationActive ??
+      row.btEnabled ??
+      row.btActif;
+
+    return {
+      ...safeRow,
+
+      _id: userId,
+
+      userStoreId,
+
+      userId,
+
+      storeId,
+
+      companyId,
+
+      userCompanyId:
+        row.utilisateurEntrepriseId ??
+        row.userCompanyId ??
+        null,
+
+      roleId:
+        row.roleId ?? null,
+
+      roleCode,
+
+      vcRoleCode: roleCode,
+
+      storeRoleCode: roleCode,
+
+      roleName:
+        row.vcRole ??
+        row.roleName ??
+        null,
+
+      vcLastName:
+        row.vcNom ??
+        row.vcLastName ??
+        null,
+
+      vcFirstName:
+        row.vcPrenom ??
+        row.vcFirstName ??
+        null,
+
+      vcEmail:
+        row.vcEmail ?? null,
+
+      vcPhoneNumber:
+        row.vcTelephone ??
+        row.vcPhoneNumber ??
+        null,
+
+      vcAddress:
+        row.vcAdresse ??
+        row.vcAddress ??
+        null,
+
+      vcStoreName:
+        row.vcNomBoutique ??
+        row.vcStoreName ??
+        null,
+
+      vcStoreCode:
+        row.vcCodeBoutique ??
+        row.vcStoreCode ??
+        null,
+
+      vcCompanyName:
+        row.vcNomEntreprise ??
+        row.vcCompanyName ??
+        null,
+
+      assignedByUserId:
+        row.attribueParUserId ??
+        row.assignedByUserId ??
+        null,
+
+      dtStartDate:
+        row.dtDebut ??
+        row.dtStartDate ??
+        null,
+
+      dtEndDate:
+        row.dtFin ??
+        row.dtEndDate ??
+        null,
+
+      dtAssignedAt:
+        row.dtDebut ??
+        row.dtAssignedAt ??
+        null,
+
+      dtCreatedAt:
+        row.dtCreation ??
+        row.dtCreatedAt ??
+        null,
+
+      dtLastLogin:
+        row.dtDerniereConnexion ??
+        row.dtLastLogin ??
+        null,
+
+      dtLastUpdated:
+        row.dtLastUpdate ??
+        row.dtLastUpdated ??
+        null,
+
+      btIsActive:
+        userActive === undefined ||
+        userActive === null
+          ? null
+          : userActive === true ||
+            userActive === 1,
+
+      btEnabled:
+        assignmentActive === undefined ||
+        assignmentActive === null
+          ? null
+          : assignmentActive === true ||
+            assignmentActive === 1,
+
+      estEditeur: false
+    };
+  }
+
+  // ==========================================================
+  // 2. AFFECTER UN UTILISATEUR A UNE BOUTIQUE
+  // ==========================================================
+
+  /**
+   * Affecte un utilisateur existant.
+   *
+   * Le role est determine par SQL Server.
+   * Aucun changement de role n'est effectue.
+   */
+  static async assign(data = {}) {
+    const {
+      userId,
+      storeId,
+      assignedByUserId,
+      transaction = null
+    } = data;
+
+    const utilisateurId =
+      UserStoreDAL._requirePositiveInt(
+        userId,
+        'userId'
+      );
+
+    const boutiqueId =
+      UserStoreDAL._requirePositiveInt(
+        storeId,
+        'storeId'
+      );
+
+    const demandeurId =
+      UserStoreDAL._requirePositiveInt(
+        assignedByUserId,
+        'assignedByUserId'
+      );
+
+    try {
+      const request =
+        await UserStoreDAL._getRequest(transaction);
+
+      const result = await request
+
+        .input(
+          'demandeurId',
+          sql.Int,
+          demandeurId
+        )
+
+        .input(
+          'utilisateurId',
+          sql.Int,
+          utilisateurId
+        )
+
+        .input(
+          'boutiqueId',
+          sql.Int,
+          boutiqueId
+        )
+
+        .execute(
+          'dbo.uspAffecterUtilisateurBoutique'
+        );
+
+      const row = result.recordset?.[0];
+
+      if (!row) {
+        const error = new Error(
+          'Aucun resultat retourne apres affectation.'
+        );
+
+        error.status = 500;
+
+        throw error;
+      }
+
+      return UserStoreDAL._mapUserStore(row);
+
+    } catch (err) {
+      throw UserStoreDAL._mapSqlError(err);
+    }
+  }
+
+  // ==========================================================
+  // 3. LISTER LES UTILISATEURS D'UNE BOUTIQUE
+  // ==========================================================
+
+  /**
+   * Liste les utilisateurs affectes a une boutique.
+   *
+   * btIsActive :
+   * null  = tous les comptes affectes.
+   * true  = comptes actifs.
+   * false = comptes desactives.
+   */
+  static async listUsers(
+    storeId,
+    requestedByUserId = null,
+    btIsActive = null
+  ) {
+    const boutiqueId =
+      UserStoreDAL._requirePositiveInt(
+        storeId,
+        'storeId'
+      );
+
+    const demandeurId =
+      UserStoreDAL._requirePositiveInt(
+        requestedByUserId,
+        'requestedByUserId'
+      );
+
+    const btActif =
+      UserStoreDAL._optionalBoolean(
+        btIsActive
+      );
+
+    try {
+      const request =
+        await UserStoreDAL._getRequest();
+
+      const result = await request
+
+        .input(
+          'demandeurId',
+          sql.Int,
+          demandeurId
+        )
+
+        .input(
+          'boutiqueId',
+          sql.Int,
+          boutiqueId
+        )
+
+        .input(
+          'btActif',
+          sql.Bit,
+          btActif
+        )
+
+        .execute(
+          'dbo.uspListerUtilisateursParBoutique'
+        );
+
+      return (result.recordset || []).map(
+        row => UserStoreDAL._mapUserStore(row)
+      );
+
+    } catch (err) {
+      throw UserStoreDAL._mapSqlError(err);
+    }
+  }
+
+  // ==========================================================
+  // 4. RECUPERER LES BOUTIQUES D'UN UTILISATEUR
+  // ==========================================================
+
+  /**
+   * Recupere les boutiques actives de l'utilisateur.
+   *
+   * Consultation de son propre contexte uniquement.
+   * Utilise les procedures existantes de UserDAL.
+   */
+  static async getStoresByUserId(
+    userId,
+    requestedByUserId = null
+  ) {
+    const utilisateurId =
+      UserStoreDAL._requirePositiveInt(
+        userId,
+        'userId'
+      );
+
+    const demandeurId =
+      UserStoreDAL._requirePositiveInt(
+        requestedByUserId,
+        'requestedByUserId'
+      );
+
+    if (utilisateurId !== demandeurId) {
+      const error = new Error(
+        'La consultation du contexte boutique d un autre utilisateur est interdite.'
+      );
+
+      error.status = 403;
+
+      throw error;
+    }
+
+    try {
+      const context =
+        await UserDAL.getContext(utilisateurId);
+
+      if (
+        !context ||
+        context.profile?.btIsActive !== true
+      ) {
+        return [];
+      }
+
+      if (
+        context.capabilities?.isSuperAdmin === true
+      ) {
+        return [];
+      }
+
+      const companies = context.companies || [];
+
+      if (companies.length !== 1) {
+        const error = new Error(
+          'Les affectations entreprise sont incoherentes.'
+        );
+
+        error.status = 409;
+
+        throw error;
+      }
+
+      const company = companies[0];
+
+      const roleCode =
+        UserStoreDAL._normalizeRole(
+          company.roleCode
+        );
+
+      const stores = (context.stores || []).filter(
+        store =>
+          Number(store.companyId) ===
+          Number(company.companyId)
+      );
+
+      if (
+        (
+          roleCode === 'MANAGER' ||
+          roleCode === 'CASHIER'
+        ) &&
+        stores.length > 1
+      ) {
+        const error = new Error(
+          'Un gerant ou un caissier ne peut appartenir qu a une seule boutique.'
+        );
+
+        error.status = 409;
+
+        throw error;
+      }
+
+      return stores.map(store =>
+        UserStoreDAL._mapUserStore({
+          ...store,
+
+          userId: utilisateurId,
+
+          roleId: company.roleId,
+
+          roleCode,
+
+          vcCompanyName:
+            company.vcCompanyName,
+
+          btIsActive: true,
+
+          btEnabled: true
+        })
+      );
+
+    } catch (err) {
+      throw UserStoreDAL._mapSqlError(err);
+    }
+  }
+
+  // ==========================================================
+  // 5. REVOQUER UNE AFFECTATION
+  // ==========================================================
+
+  /**
+   * Retire une affectation sans supprimer l'historique.
+   *
+   * Les controles financiers sont effectues par SQL Server.
+   */
+  static async revoke(
+    userStoreId,
+    requestedByUserId = null
+  ) {
+    const utilisateurBoutiqueId =
+      UserStoreDAL._requirePositiveInt(
+        userStoreId,
+        'userStoreId'
+      );
+
+    const demandeurId =
+      UserStoreDAL._requirePositiveInt(
+        requestedByUserId,
+        'requestedByUserId'
+      );
+
+    try {
+      const request =
+        await UserStoreDAL._getRequest();
+
+      const result = await request
+
+        .input(
+          'demandeurId',
+          sql.Int,
+          demandeurId
+        )
+
+        .input(
+          'utilisateurBoutiqueId',
+          sql.Int,
+          utilisateurBoutiqueId
+        )
+
+        .execute(
+          'dbo.uspRevoquerAffectationBoutique'
+        );
+
+      const row = result.recordset?.[0];
+
+      if (!row) {
+        const error = new Error(
+          'Aucun resultat retourne apres revocation.'
+        );
+
+        error.status = 500;
+
+        throw error;
+      }
+
+      return Number(row.lignesAffectees) > 0;
+
+    } catch (err) {
+      throw UserStoreDAL._mapSqlError(err);
+    }
+  }
+
+  // ==========================================================
+  // 6. SYNCHRONISER LES GERANTS D'UNE BOUTIQUE
+  // ==========================================================
+
+  /**
+   * Synchronise uniquement les MANAGER.
+   *
+   * La transaction est geree integralement dans SQL Server.
+   *
+   * Une liste vide demande la revocation de tous les gerants.
+   * Une liste absente ou invalide est refusee.
+   */
+  static async syncManagers(
+    storeId,
+    managerIds,
+    assignedByUserId
+  ) {
+    const boutiqueId =
+      UserStoreDAL._requirePositiveInt(
+        storeId,
+        'storeId'
+      );
+
+    const demandeurId =
+      UserStoreDAL._requirePositiveInt(
+        assignedByUserId,
+        'assignedByUserId'
+      );
+
+    if (!Array.isArray(managerIds)) {
+      const error = new Error(
+        'La liste des gerants doit etre un tableau.'
+      );
+
+      error.status = 400;
+
+      throw error;
+    }
+
+    // Validation et suppression des doublons.
+
+    const gerants = [
+      ...new Set(
+        managerIds.map(
+          (managerId, index) =>
+            UserStoreDAL._requirePositiveInt(
+              managerId,
+              `managerIds[${index}]`
+            )
+        )
+      )
+    ];
+
+    const vcGerantsJson =
+      JSON.stringify(gerants);
+
+    try {
+      const request =
+        await UserStoreDAL._getRequest();
+
+      const result = await request
+
+        .input(
+          'demandeurId',
+          sql.Int,
+          demandeurId
+        )
+
+        .input(
+          'boutiqueId',
+          sql.Int,
+          boutiqueId
+        )
+
+        .input(
+          'vcGerantsJson',
+          sql.NVarChar(sql.MAX),
+          vcGerantsJson
+        )
+
+        .execute(
+          'dbo.uspSynchroniserGerantsBoutique'
+        );
+
+      /*
+       * Les procedures internes peuvent retourner
+       * plusieurs jeux de resultats.
+       *
+       * Le dernier jeu contient le bilan global.
+       */
+
+      const recordsets =
+        result.recordsets || [];
+
+      const lastRecordset =
+        recordsets.length > 0
+          ? recordsets[recordsets.length - 1]
+          : result.recordset;
+
+      const row = lastRecordset?.[0];
+
+      if (
+        !row ||
+        (
+          row.btSynchronisationReussie !== true &&
+          row.btSynchronisationReussie !== 1
+        )
+      ) {
+        const error = new Error(
+          'La synchronisation des gerants n a pas retourne de confirmation.'
+        );
+
+        error.status = 500;
+
+        throw error;
+      }
+
+      return {
+        ...row,
+
+        storeId: row.boutiqueId,
+
+        companyId: row.entrepriseId,
+
+        managersAdded:
+          Number(row.nombreGerantsAjoutes || 0),
+
+        managersRemoved:
+          Number(row.nombreGerantsRevoques || 0),
+
+        managersRetained:
+          Number(row.nombreGerantsConserves || 0),
+
+        managersRequested:
+          Number(row.nombreGerantsDemandes || 0),
+
+        success: true,
+
+        message: row.vcMessage
+      };
+
+    } catch (err) {
+      throw UserStoreDAL._mapSqlError(err);
+    }
+  }
+}
+
+module.exports = UserStoreDAL;
+
+========================================
+FICHIER : controllers\authController.js
+========================================
+/**
+ * @file authController.js
+ * @description Authentification, inscriptions,
+ * gestion des utilisateurs et récupération du mot de passe.
+ *
+ * Base de données : GestionsBoutiquesV3.
+ * Notifications : EmailService / Nodemailer.
+ *
+ * @module Controllers/Auth
+ */
+
+"use strict";
+
+const jwt = require("jsonwebtoken");
+const crypto = require("crypto");
+
+const UserDAL = require("../dal/userDAL");
+const EmailService = require("../services/emailService");
+const asyncHandler = require("../middleware/asyncHandler");
+
+/* =====================================================
+   CONSTANTES
+   ===================================================== */
+
+const RESET_TOKEN_DURATION = "15m";
+const TOKEN_ISSUER = "gestion-boutique";
+const ACCESS_TOKEN_AUDIENCE = "gestion-boutique-api";
+const RESET_TOKEN_AUDIENCE = "gestion-boutique-reset";
+
+/* =====================================================
+   FONCTIONS UTILITAIRES
+   ===================================================== */
+
+function sendError(res, status, message) {
+  return res.status(status).json({
+    success: false,
+    message,
+  });
+}
+
+function parseId(value) {
+  if (
+    value === null ||
+    value === undefined ||
+    value === "" ||
+    typeof value === "boolean"
+  ) {
+    return null;
+  }
+
+  const id = Number(value);
+
+  if (!Number.isInteger(id) || id <= 0 || id > 2147483647) {
+    return null;
+  }
+
+  return id;
+}
+
+function cleanString(value) {
+  if (typeof value !== "string") {
+    return null;
+  }
+
+  return value.trim() || null;
+}
+
+function normalizeRole(value) {
+  const role = String(value || "")
+    .trim()
+    .toUpperCase();
+
+  return role === "CAISSIER" ? "CASHIER" : role;
+}
+
+function normalizeEmail(value) {
+  const email = cleanString(value);
+
+  return email ? email.toLowerCase() : null;
+}
+
+function isValidEmail(email) {
+  return (
+    typeof email === "string" &&
+    email.length <= 100 &&
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+  );
+}
+
+function isValidPassword(password) {
+  return (
+    typeof password === "string" &&
+    password.length >= 8 &&
+    Buffer.byteLength(password, "utf8") <= 72
+  );
+}
+
+function isBoolean(value) {
+  return value === true || value === false;
+}
+
+/* =====================================================
+   GESTION DES NOMS
+   ===================================================== */
+
+function extractNames(body = {}) {
+  let vcLastName = cleanString(body.vcLastName ?? body.nom ?? body.lastName);
+
+  let vcFirstName = cleanString(
+    body.vcFirstName ?? body.prenom ?? body.firstName,
+  );
+
+  // Compatibilité avec les anciens formulaires.
+
+  if (vcLastName && !vcFirstName) {
+    const parts = vcLastName.split(/\s+/);
+
+    vcFirstName = parts[0];
+
+    vcLastName = parts.slice(1).join(" ") || parts[0];
+  }
+
+  return {
+    vcLastName,
+    vcFirstName,
+  };
+}
+
+/* =====================================================
+   GESTION DES SECRETS JWT
+   ===================================================== */
+
+function getAccessSecret() {
+  const secret = process.env.JWT_SECRET;
+
+  if (!secret) {
+    throw new Error("JWT_SECRET doit être configuré.");
+  }
+
+  return secret;
+}
+
+function getResetSecret() {
+  const secret = process.env.JWT_RESET_SECRET;
+
+  if (!secret || Buffer.byteLength(secret, "utf8") < 32) {
+    throw new Error(
+      "JWT_RESET_SECRET doit être configuré avec un secret sécurisé.",
+    );
+  }
+
+  if (secret === getAccessSecret()) {
+    throw new Error(
+      "Les secrets JWT de connexion et de récupération doivent être différents.",
+    );
+  }
+
+  return secret;
+}
+
+/* =====================================================
+   PREUVE CRYPTOGRAPHIQUE
+   ===================================================== */
+
+function createPasswordProof(user, secret, purpose) {
+  if (!user?.vcPasswordHash) {
+    throw new Error("Les identifiants d’authentification sont incomplets.");
+  }
+
+  const data = JSON.stringify([
+    purpose,
+    String(user.userId),
+    user.vcPasswordHash,
+    normalizeEmail(user.vcEmail),
+  ]);
+
+  return crypto.createHmac("sha256", secret).update(data).digest("hex");
+}
+
+function safeCompare(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") {
+    return false;
+  }
+
+  const first = Buffer.from(a, "utf8");
+  const second = Buffer.from(b, "utf8");
+
+  if (first.length !== second.length) {
+    return false;
+  }
+
+  return crypto.timingSafeEqual(first, second);
+}
+
+/* =====================================================
+   CONTEXTE ET AUTORISATIONS
+   ===================================================== */
+
+function isSuperAdmin(context) {
+  return (
+    context?.capabilities?.isSuperAdmin === true &&
+    context?.estEditeur === true &&
+    context?.globalRole?.globalRoleCode === "SUPER_ADMIN"
+  );
+}
+
+async function getAuthenticatedContext(req) {
+  const userId = parseId(req.user?.userId);
+
+  if (!userId) {
+    return null;
+  }
+
+  const profile = await UserDAL.findById(userId);
+
+  if (!profile || !profile.btIsActive) {
+    return null;
+  }
+
+  return UserDAL.getContext(userId);
+}
+
+function getCompanyAssignment(context, companyId) {
+  return (
+    (context?.companies || []).find(
+      (company) => Number(company.companyId) === Number(companyId),
+    ) || null
+  );
+}
+
+function getCurrentAssignment(req, context) {
+  const companyId = parseId(req.user?.companyId);
+
+  if (!companyId) {
+    return null;
+  }
+
+  return getCompanyAssignment(context, companyId);
+}
+
+/* =====================================================
+   RESOLUTION DU CONTEXTE DE CONNEXION
+   ===================================================== */
+
+function resolveLoginContext(context, requestedStoreId = null) {
+  // Priorité au véritable rôle global.
+
+  if (isSuperAdmin(context)) {
+    return {
+      companyId: null,
+      storeId: null,
+      roleCode: "SUPER_ADMIN",
+      roleId: context.globalRole.roleId,
+      estEditeur: true,
+    };
+  }
+
+  const companies = context.companies || [];
+
+  // Un utilisateur ordinaire appartient
+  // à une seule entreprise.
+
+  if (companies.length !== 1) {
+    return null;
+  }
+
+  const company = companies[0];
+
+  const roleCode = normalizeRole(company.roleCode);
+
+  if (!["ADMIN", "MANAGER", "CASHIER"].includes(roleCode)) {
+    return null;
+  }
+
+  const stores = (context.stores || []).filter(
+    (store) => Number(store.companyId) === Number(company.companyId),
+  );
+
+  let selectedStore = null;
+
+  if (requestedStoreId !== null) {
+    selectedStore =
+      stores.find((store) => Number(store.storeId) === requestedStoreId) ||
+      null;
+
+    if (!selectedStore) {
+      return null;
+    }
+  } else {
+    selectedStore = stores[0] || null;
+  }
+
+  // Un ADMIN peut administrer son entreprise
+  // sans affectation directe à une boutique.
+  //
+  // Un MANAGER ou un CASHIER doit disposer
+  // d'une boutique active autorisée.
+
+  if (["MANAGER", "CASHIER"].includes(roleCode) && !selectedStore) {
+    return null;
+  }
+
+  return {
+    companyId: company.companyId,
+    storeId: selectedStore?.storeId ?? null,
+    roleCode,
+    roleId: company.roleId,
+    estEditeur: false,
+  };
+}
+
+/* =====================================================
+   GENERATION DU JWT DE CONNEXION
+   ===================================================== */
+
+function signToken(user, session) {
+  const secret = getAccessSecret();
+
+  const passwordProof = createPasswordProof(user, secret, "access");
+
+  return jwt.sign(
+    {
+      userId: user.userId,
+      companyId: session.companyId,
+      storeId: session.storeId,
+      roleCode: session.roleCode,
+      roleId: session.roleId,
+      estEditeur: session.estEditeur,
+      tokenType: "access",
+      passwordProof,
+    },
+    secret,
+    {
+      algorithm: "HS256",
+      expiresIn: process.env.JWT_EXPIRES_IN || "8h",
+      issuer: TOKEN_ISSUER,
+      audience: ACCESS_TOKEN_AUDIENCE,
+    },
+  );
+}
+
+/* =====================================================
+   GENERATION DU JWT DE RECUPERATION
+   ===================================================== */
+
+function signResetToken(user) {
+  const secret = getResetSecret();
+
+  return jwt.sign(
+    {
+      userId: user.userId,
+
+      email: normalizeEmail(user.vcEmail),
+
+      tokenType: "password_reset",
+
+      passwordProof: createPasswordProof(user, secret, "password_reset"),
+    },
+    secret,
+    {
+      algorithm: "HS256",
+      expiresIn: RESET_TOKEN_DURATION,
+      issuer: TOKEN_ISSUER,
+      audience: RESET_TOKEN_AUDIENCE,
+      jwtid: crypto.randomBytes(16).toString("hex"),
+    },
+  );
+}
+
+/* =====================================================
+   SERVICE CENTRALISE DE NOTIFICATIONS EMAIL
+
+   Les erreurs de messagerie ne doivent jamais
+   annuler une opération SQL déjà réussie.
+   ===================================================== */
+
+async function notifySafely(event, action) {
+  try {
+    const result = await action();
+
+    if (result?.success === false) {
+      console.error("[EMAIL] Envoi non accepté :", event);
+    }
+  } catch (err) {
+    // Ne jamais journaliser les mots de passe,
+    // les jetons ou les liens de récupération.
+
+    console.error("[EMAIL] Échec :", event, err.code || err.name);
+  }
+}
+
+/**
+ * Envoie une notification à un utilisateur
+ * disposant d'une adresse email valide.
+ */
+function notifyUser(event, user, method, extra = {}) {
+  if (!isValidEmail(user?.vcEmail)) {
+    return Promise.resolve();
+  }
+
+  return notifySafely(event, () =>
+    EmailService[method]({
+      ...extra,
+
+      to: user.vcEmail,
+
+      recipientName: user.vcFirstName || user.vcPrenom || "",
+    }),
+  );
+}
+
+/**
+ * Notification de validation ou de rejet
+ * d'une demande d'inscription.
+ */
+function notifyRegistration(result, approved, reason) {
+  return notifyUser(
+    "decision_inscription",
+
+    result,
+
+    approved ? "sendRegistrationApproved" : "sendRegistrationRejected",
+
+    {
+      companyName:
+        result?.vcCompanyName || result?.vcNomEntreprise || "concernée",
+
+      reason,
+    },
+  );
+}
+
+/* =====================================================
+   MAPPING FRONTEND
+   ===================================================== */
+
+function mapUser(user) {
+  return {
+    _id: user.userId,
+
+    userId: user.userId,
+
+    nom:
+      [user.vcFirstName, user.vcLastName].filter(Boolean).join(" ") ||
+      user.vcEmail ||
+      `Utilisateur ${user.userId}`,
+
+    prenom: user.vcFirstName,
+
+    vcLastName: user.vcLastName,
+
+    vcFirstName: user.vcFirstName,
+
+    email: user.vcEmail,
+
+    telephone: user.vcPhoneNumber,
+
+    vcPhoneNumber: user.vcPhoneNumber,
+
+    active: user.btIsActive === true || user.btIsActive === 1,
+
+    role: normalizeRole(user.roleCode) || null,
+
+    roleCode: normalizeRole(user.roleCode) || null,
+
+    companyId: user.companyId ?? null,
+
+    storeId: user.storeId ?? null,
+
+    createdAt: user.dtCreatedAt ?? null,
+
+    dtCreatedAt: user.dtCreatedAt ?? null,
+
+    boutique:
+      user.storeId && (user.vcStoreName || user.boutiqueNom)
+        ? {
+            _id: user.storeId,
+
+            nom: user.vcStoreName || user.boutiqueNom,
+          }
+        : null,
+  };
+}
+
+/* =====================================================
+   1. INSCRIPTION ADMINISTRATEUR
+
+   OPTION B :
+   - Création d'une nouvelle entreprise uniquement.
+   - Aucun rattachement public à une entreprise.
+   - Validation obligatoire par le SUPER_ADMIN.
+   - Aucun changement obligatoire du mot de passe.
+   ===================================================== */
+
+exports.register = asyncHandler(async (req, res) => {
+  const body = req.body || {};
+
+  const { vcLastName, vcFirstName } = extractNames(body);
+
+  const email = normalizeEmail(body.vcEmail ?? body.email);
+
+  const telephone = cleanString(
+    body.vcPhoneNumber ?? body.telephone ?? body.phone,
+  );
+
+  const companyName = cleanString(
+    body.vcCompanyName ??
+      body.entrepriseNom ??
+      body.nomEntreprise ??
+      body.vcNomEntrepriseDemandee,
+  );
+
+  /* INTERDICTION DU RATTACHEMENT PUBLIC */
+
+  if (body.companyId != null || body.entrepriseId != null) {
+    return sendError(
+      res,
+      400,
+      "Le rattachement public à une entreprise existante est interdit.",
+    );
+  }
+
+  /* VALIDATION DES INFORMATIONS PERSONNELLES */
+
+  if (!vcLastName || !vcFirstName) {
+    return sendError(res, 400, "Le nom et le prénom sont obligatoires.");
+  }
+
+  if (vcLastName.length > 50 || vcFirstName.length > 50) {
+    return sendError(
+      res,
+      400,
+      "Le nom et le prénom ne doivent pas dépasser 50 caractères.",
+    );
+  }
+
+  if (!email && !telephone) {
+    return sendError(res, 400, "Un email ou un téléphone est obligatoire.");
+  }
+
+  if (email && !isValidEmail(email)) {
+    return sendError(res, 400, "Adresse email invalide.");
+  }
+
+  if (telephone && telephone.length > 20) {
+    return sendError(
+      res,
+      400,
+      "Le numéro de téléphone ne doit pas dépasser 20 caractères.",
+    );
+  }
+
+  /* VALIDATION DU MOT DE PASSE */
+
+  if (!isValidPassword(body.password)) {
+    return sendError(
+      res,
+      400,
+      "Le mot de passe doit contenir au moins 8 caractères et au maximum 72 octets.",
+    );
+  }
+
+  /* VALIDATION DE LA NOUVELLE ENTREPRISE */
+
+  if (!companyName) {
+    return sendError(
+      res,
+      400,
+      "Le nom de la nouvelle entreprise est obligatoire.",
+    );
+  }
+
+  if (companyName.length > 60) {
+    return sendError(
+      res,
+      400,
+      "Le nom de l'entreprise ne doit pas dépasser 60 caractères.",
+    );
+  }
+
+  /* ENREGISTREMENT SQL DE LA DEMANDE */
+
+  const result = await UserDAL.requestAdminRegistration({
+    vcLastName,
+
+    vcFirstName,
+
+    vcEmail: email,
+
+    vcPhoneNumber: telephone,
+
+    password: body.password,
+
+    companyId: null,
+
+    vcCompanyName: companyName,
+  });
+
+  /* NOTIFICATION APRES REUSSITE SQL */
+
+  await notifyUser(
+    "reception_inscription",
+
+    result,
+
+    "sendRegistrationReceived",
+
+    {
+      companyName:
+        result?.vcCompanyName || result?.vcNomEntreprise || companyName,
+    },
+  );
+
+  return res.status(201).json({
+    success: true,
+
+    message:
+      "Demande envoyée avec succès. En attente de validation par le SuperAdmin.",
+
+    data: result,
+  });
+});
+
+/* =====================================================
+   2. CONNEXION
+   ===================================================== */
+
+exports.login = asyncHandler(async (req, res) => {
+  const body = req.body || {};
+
+  const identifier = cleanString(
+    body.identifier ?? body.email ?? body.telephone ?? body.vcPhoneNumber,
+  );
+
+  const password = body.password;
+
+  if (!identifier || typeof password !== "string" || !password) {
+    return sendError(res, 400, "Identifiant et mot de passe obligatoires.");
+  }
+
+  const user = await UserDAL.findByLoginIdentifier(identifier);
+
+  if (!user) {
+    return sendError(res, 401, "Identifiants invalides.");
+  }
+
+  // Vérifier le mot de passe avant de révéler
+  // le statut du compte.
+
+  const passwordValid = await UserDAL.comparePassword(
+    password,
+    user.vcPasswordHash,
+  );
+
+  if (!passwordValid) {
+    return sendError(res, 401, "Identifiants invalides.");
+  }
+
+  /* COMPTE DESACTIVE OU EN ATTENTE */
+
+  if (!user.btIsActive) {
+    const pending = await UserDAL.findPendingRegistrationByUserId(user.userId);
+
+    if (pending) {
+      return res.status(403).json({
+        success: false,
+
+        code: "REGISTRATION_PENDING",
+
+        message: "Votre inscription est en attente de validation.",
+      });
+    }
+
+    return res.status(403).json({
+      success: false,
+
+      code: "ACCOUNT_DISABLED",
+
+      message: "Votre compte est désactivé. Contactez votre administrateur.",
+    });
+  }
+
+  /* CONTEXTE UTILISATEUR */
+
+  const context = await UserDAL.getContext(user.userId);
+
+  let requestedStoreId = null;
+
+  if (body.storeId !== undefined && body.storeId !== null) {
+    requestedStoreId = parseId(body.storeId);
+
+    if (!requestedStoreId) {
+      return sendError(res, 400, "Identifiant boutique invalide.");
+    }
+  }
+
+  const session = resolveLoginContext(context, requestedStoreId);
+
+  if (!session) {
+    return sendError(
+      res,
+      403,
+      "Aucune habilitation active ne permet cette connexion.",
+    );
+  }
+
+  // Vérification supplémentaire si le mot
+  // de passe a changé pendant la connexion.
+
+  const currentUser = await UserDAL.findCredentialsById(user.userId);
+
+  if (
+    !currentUser ||
+    !currentUser.btIsActive ||
+    !safeCompare(currentUser.vcPasswordHash, user.vcPasswordHash)
+  ) {
+    return sendError(res, 401, "Veuillez recommencer la connexion.");
+  }
+
+  await UserDAL.updateLastLogin(user.userId);
+
+  const token = signToken(currentUser, session);
+
+  return res.json({
+    success: true,
+
+    data: {
+      token,
+
+      user: {
+        userId: user.userId,
+        vcLastName: user.vcLastName,
+        vcFirstName: user.vcFirstName,
+        vcEmail: user.vcEmail,
+        vcPhoneNumber: user.vcPhoneNumber,
+        companyId: session.companyId,
+        storeId: session.storeId,
+        roleCode: session.roleCode,
+        roleId: session.roleId,
+        estEditeur: session.estEditeur,
+      },
+
+      companies: context.companies,
+
+      stores: context.stores,
+
+      globalRole: context.globalRole,
+
+      permissions: context.permissions,
+
+      capabilities: context.capabilities,
+    },
+  });
+});
+
+/* =====================================================
+   3. UTILISATEUR CONNECTE
+   ===================================================== */
+
+exports.me = asyncHandler(async (req, res) => {
+  const context = await getAuthenticatedContext(req);
+
+  if (!context) {
+    return sendError(res, 401, "Compte introuvable ou désactivé.");
+  }
+
+  return res.json({
+    success: true,
+
+    data: {
+      ...context,
+
+      user: context.profile,
+    },
+  });
+});
+
+/* =====================================================
+   4. MOT DE PASSE OUBLIE
+   ===================================================== */
+
+exports.forgotPassword = asyncHandler(async (req, res) => {
+  const email = normalizeEmail(req.body?.email);
+
+  if (!isValidEmail(email)) {
+    return sendError(res, 400, "Une adresse email valide est obligatoire.");
+  }
+
+  const genericResponse = {
+    success: true,
+
+    message:
+      "Si un compte actif correspond à cette adresse, un lien de réinitialisation vous sera envoyé.",
+  };
+
+  const user = await UserDAL.findByLoginIdentifier(email);
+
+  if (!user || !user.btIsActive || normalizeEmail(user.vcEmail) !== email) {
+    return res.status(200).json(genericResponse);
+  }
+
+  await notifySafely(
+    "recuperation_mot_de_passe",
+
+    async () => {
+      const token = signResetToken(user);
+
+      return EmailService.sendPasswordReset({
+        to: user.vcEmail,
+
+        recipientName: user.vcFirstName,
+
+        token,
+      });
+    },
+  );
+
+  // Réponse identique pour ne pas révéler
+  // l'existence d'un compte.
+
+  return res.status(200).json(genericResponse);
+});
+
+/* =====================================================
+   5. REINITIALISATION DU MOT DE PASSE
+   ===================================================== */
+
+exports.resetPassword = asyncHandler(async (req, res) => {
+  const { token, newPassword, confirmPassword } = req.body || {};
+
+  if (typeof token !== "string" || !token) {
+    return sendError(res, 400, "Le jeton de réinitialisation est obligatoire.");
+  }
+
+  if (!isValidPassword(newPassword)) {
+    return sendError(
+      res,
+      400,
+      "Le mot de passe doit contenir au moins 8 caractères et au maximum 72 octets.",
+    );
+  }
+
+  if (confirmPassword !== undefined && confirmPassword !== newPassword) {
+    return sendError(res, 400, "Les mots de passe ne correspondent pas.");
+  }
+
+  const invalidMessage =
+    "Lien invalide, expiré ou déjà utilisé. Veuillez refaire une demande.";
+
+  const secret = getResetSecret();
+
+  let decoded;
+
+  try {
+    decoded = jwt.verify(token, secret, {
+      algorithms: ["HS256"],
+
+      issuer: TOKEN_ISSUER,
+
+      audience: RESET_TOKEN_AUDIENCE,
+    });
+  } catch (err) {
+    return sendError(res, 400, invalidMessage);
+  }
+
+  if (
+    decoded.tokenType !== "password_reset" ||
+    !parseId(decoded.userId) ||
+    !isValidEmail(decoded.email) ||
+    typeof decoded.passwordProof !== "string"
+  ) {
+    return sendError(res, 400, invalidMessage);
+  }
+
+  const user = await UserDAL.findCredentialsById(decoded.userId);
+
+  if (
+    !user ||
+    !user.btIsActive ||
+    normalizeEmail(user.vcEmail) !== normalizeEmail(decoded.email)
+  ) {
+    return sendError(res, 400, invalidMessage);
+  }
+
+  const expectedProof = createPasswordProof(user, secret, "password_reset");
+
+  if (!safeCompare(decoded.passwordProof, expectedProof)) {
+    return sendError(res, 400, invalidMessage);
+  }
+
+  const samePassword = await UserDAL.comparePassword(
+    newPassword,
+    user.vcPasswordHash,
+  );
+
+  if (samePassword) {
+    return sendError(
+      res,
+      400,
+      "Le nouveau mot de passe doit être différent de l’ancien.",
+    );
+  }
+
+  try {
+    const result = await UserDAL.resetPassword(
+      user.userId,
+
+      user.vcEmail,
+
+      user.vcPasswordHash,
+
+      newPassword,
+    );
+
+    if (!result?.success) {
+      return sendError(res, 400, invalidMessage);
+    }
+
+    // Notification de sécurité après
+    // modification réussie du mot de passe.
+
+    await notifyUser(
+      "mot_de_passe_modifie",
+
+      user,
+
+      "sendPasswordChanged",
+    );
+
+    return res.status(200).json({
+      success: true,
+
+      message:
+        "Mot de passe réinitialisé avec succès. Vous pouvez maintenant vous connecter.",
+    });
+  } catch (err) {
+    if (err.sqlNumber >= 51190 && err.sqlNumber <= 51197) {
+      return sendError(res, 400, invalidMessage);
+    }
+
+    throw err;
+  }
+});
+
+/* =====================================================
+   6. NOTIFICATIONS INTERNES
+
+   Les routes sont conservées.
+   NotificationDAL doit encore être migré
+   vers GestionsBoutiquesV3.
+   ===================================================== */
+
+function notificationUnavailable(res) {
+  return sendError(
+    res,
+    501,
+    "Le module des notifications est en cours de migration.",
+  );
+}
+
+exports.getNotifications = asyncHandler(async (req, res) => {
+  return notificationUnavailable(res);
+});
+
+exports.getAllNotifications = asyncHandler(async (req, res) => {
+  return notificationUnavailable(res);
+});
+
+exports.markNotificationRead = asyncHandler(async (req, res) => {
+  return notificationUnavailable(res);
+});
+
+exports.markAllNotificationsRead = asyncHandler(async (req, res) => {
+  return notificationUnavailable(res);
+});
+
+/* =====================================================
+   7. LISTE DES UTILISATEURS
+   ===================================================== */
+
+exports.getUsers = asyncHandler(async (req, res) => {
+  const context = await getAuthenticatedContext(req);
+
+  if (!context) {
+    return sendError(res, 401, "Authentification obligatoire.");
+  }
+
+  const demandeurId = context.profile.userId;
+
+  let users = [];
+
+  /* SUPER_ADMIN */
+
+  if (isSuperAdmin(context)) {
+    users = await UserDAL.listAll(demandeurId, null);
+
+    return res.json(users.map(mapUser));
+  }
+
+  /* ADMIN */
+
+  const assignment = getCurrentAssignment(req, context);
+
+  const role = normalizeRole(assignment?.roleCode);
+
+  if (role === "ADMIN") {
+    users = await UserDAL.listByCompany(
+      assignment.companyId,
+
+      demandeurId,
+
+      null,
+    );
+
+    const filteredUsers = users.filter(
+      (user) => normalizeRole(user.roleCode) !== "SUPER_ADMIN",
+    );
+
+    return res.json(filteredUsers.map(mapUser));
+  }
+
+  /* MANAGER */
+
+  if (role === "MANAGER") {
+    return sendError(
+      res,
+      501,
+      "La liste des employés par boutique sera disponible après la migration du module des affectations.",
+    );
+  }
+
+  return sendError(res, 403, "Vous ne pouvez pas consulter cette liste.");
+});
+
+/* =====================================================
+   8. INSCRIPTIONS EN ATTENTE
+   ===================================================== */
+
+exports.pendingRegistrations = asyncHandler(async (req, res) => {
+  const context = await getAuthenticatedContext(req);
+
+  if (!isSuperAdmin(context)) {
+    return sendError(res, 403, "Accès réservé au SUPER_ADMIN.");
+  }
+
+  const data = await UserDAL.getPendingAdminRegistrations(
+    context.profile.userId,
+  );
+
+  return res.status(200).json({
+    success: true,
+    data,
+  });
+});
+
+/* =====================================================
+   9. VALIDATION OU REJET D'UNE INSCRIPTION
+   ===================================================== */
+
+exports.processRegistration = asyncHandler(async (req, res) => {
+  const context = await getAuthenticatedContext(req);
+
+  if (!isSuperAdmin(context)) {
+    return sendError(res, 403, "Accès réservé au SUPER_ADMIN.");
+  }
+
+  const inscriptionId = parseId(req.params.id);
+
+  if (!inscriptionId) {
+    return sendError(res, 400, "Identifiant inscription invalide.");
+  }
+
+  const { isApproved, rejectionReason } = req.body || {};
+
+  if (!isBoolean(isApproved)) {
+    return sendError(res, 400, "La décision doit être true ou false.");
+  }
+
+  const commentaire = cleanString(rejectionReason);
+
+  if (!isApproved && !commentaire) {
+    return sendError(res, 400, "Le motif du rejet est obligatoire.");
+  }
+
+  // SQL Server gère la création de l'entreprise,
+  // l'affectation ADMIN et l'activation du compte.
+
+  const result = await UserDAL.processAdminRegistration({
+    registrationRequestId: inscriptionId,
+
+    superAdminUserId: context.profile.userId,
+
+    isApproved,
+
+    vcRejectionReason: commentaire,
+  });
+
+  // Informer le demandeur de la décision.
+
+  await notifyRegistration(result, isApproved, commentaire);
+
+  return res.status(200).json({
+    success: true,
+
+    message: isApproved
+      ? "Demande approuvée. Le compte ADMIN est actif et rattaché à son entreprise."
+      : "Demande rejetée.",
+
+    data: result,
+  });
+});
+
+/* =====================================================
+   10. VALIDATION D'UN UTILISATEUR
+   ===================================================== */
+
+exports.validateUser = asyncHandler(async (req, res) => {
+  const context = await getAuthenticatedContext(req);
+
+  if (!isSuperAdmin(context)) {
+    return sendError(res, 403, "Accès réservé au SUPER_ADMIN.");
+  }
+
+  const userId = parseId(req.params.id);
+
+  if (!userId) {
+    return sendError(res, 400, "Identifiant utilisateur invalide.");
+  }
+
+  const pending = await UserDAL.findPendingRegistrationByUserId(userId);
+
+  if (pending) {
+    const result = await UserDAL.processAdminRegistration({
+      registrationRequestId: pending.registrationRequestId,
+
+      superAdminUserId: context.profile.userId,
+
+      isApproved: true,
+
+      vcRejectionReason: null,
+    });
+
+    await notifyRegistration(result, true, null);
+
+    return res.status(200).json({
+      success: true,
+
+      message: "Inscription validée avec succès.",
+
+      data: result,
+    });
+  }
+
+  // Réactiver uniquement un utilisateur
+  // déjà habilité.
+
+  const users = await UserDAL.getDeletedUsers(context.profile.userId);
+
+  const target = users.find((user) => Number(user.userId) === userId);
+
+  if (!target) {
+    return sendError(
+      res,
+      400,
+      "Aucun compte désactivé et habilité ne correspond à cet utilisateur.",
+    );
+  }
+
+  const result = await UserDAL.setActive(
+    userId,
+
+    true,
+
+    context.profile.userId,
+  );
+
+  await notifyUser(
+    "statut_compte",
+
+    result,
+
+    "sendAccountStatusChanged",
+
+    {
+      isActive: true,
+    },
+  );
+
+  return res.status(200).json({
+    success: true,
+
+    message: "Utilisateur réactivé.",
+
+    data: result,
+  });
+});
+
+/* =====================================================
+   11. REJET OU DESACTIVATION
+   ===================================================== */
+
+exports.rejectUser = asyncHandler(async (req, res) => {
+  const context = await getAuthenticatedContext(req);
+
+  if (!isSuperAdmin(context)) {
+    return sendError(res, 403, "Accès réservé au SUPER_ADMIN.");
+  }
+
+  const userId = parseId(req.params.id);
+
+  if (!userId) {
+    return sendError(res, 400, "Identifiant utilisateur invalide.");
+  }
+
+  const pending = await UserDAL.findPendingRegistrationByUserId(userId);
+
+  if (pending) {
+    const commentaire = cleanString(req.body?.rejectionReason);
+
+    if (!commentaire) {
+      return sendError(res, 400, "Le motif du rejet est obligatoire.");
+    }
+
+    const result = await UserDAL.processAdminRegistration({
+      registrationRequestId: pending.registrationRequestId,
+
+      superAdminUserId: context.profile.userId,
+
+      isApproved: false,
+
+      vcRejectionReason: commentaire,
+    });
+
+    await notifyRegistration(result, false, commentaire);
+
+    return res.status(200).json({
+      success: true,
+
+      message: "Demande rejetée.",
+
+      data: result,
+    });
+  }
+
+  // Désactivation sans suppression des données.
+
+  const result = await UserDAL.setActive(
+    userId,
+
+    false,
+
+    context.profile.userId,
+  );
+
+  await notifyUser(
+    "statut_compte",
+
+    result,
+
+    "sendAccountStatusChanged",
+
+    {
+      isActive: false,
+    },
+  );
+
+  return res.status(200).json({
+    success: true,
+
+    message: "Utilisateur désactivé.",
+
+    data: result,
+  });
+});
+
+/* =====================================================
+   12. UTILISATEURS DESACTIVES
+   ===================================================== */
+
+exports.getDeletedUsers = asyncHandler(async (req, res) => {
+  const context = await getAuthenticatedContext(req);
+
+  if (!context) {
+    return sendError(res, 401, "Authentification obligatoire.");
+  }
+
+  const demandeurId = context.profile.userId;
+
+  let companyId = null;
+  let storeId = null;
+
+  if (!isSuperAdmin(context)) {
+    const assignment = getCurrentAssignment(req, context);
+
+    const role = normalizeRole(assignment?.roleCode);
+
+    if (!["ADMIN", "MANAGER"].includes(role)) {
+      return sendError(res, 403, "Accès non autorisé.");
+    }
+
+    companyId = assignment.companyId;
+
+    if (role === "MANAGER") {
+      storeId = parseId(req.user.storeId);
+
+      const authorizedStore = context.stores.some(
+        (store) =>
+          Number(store.storeId) === storeId &&
+          Number(store.companyId) === Number(companyId),
+      );
+
+      if (!storeId || !authorizedStore) {
+        return sendError(res, 403, "Boutique non autorisée.");
+      }
+    }
+  }
+
+  const users = await UserDAL.getDeletedUsers(
+    demandeurId,
+
+    companyId,
+
+    storeId,
+  );
+
+  return res.json(
+    users.map((user) => ({
+      ...mapUser(user),
+
+      active: false,
+    })),
+  );
+});
+
+/* =====================================================
+   13. CREATION D'UN GERANT
+   ===================================================== */
+
+exports.createManager = asyncHandler(async (req, res) => {
+  const context = await getAuthenticatedContext(req);
+
+  if (!context) {
+    return sendError(res, 401, "Authentification obligatoire.");
+  }
+
+  const assignment = getCurrentAssignment(req, context);
+
+  if (normalizeRole(assignment?.roleCode) !== "ADMIN") {
+    return sendError(res, 403, "Seul un ADMIN peut créer un gérant.");
+  }
+
+  const body = req.body || {};
+
+  const storeId = parseId(body.storeId ?? body.boutiqueId ?? body.boutique);
+
+  if (!storeId) {
+    return sendError(res, 400, "Veuillez sélectionner une boutique.");
+  }
+
+  const { vcLastName, vcFirstName } = extractNames(body);
+
+  const email = normalizeEmail(body.vcEmail ?? body.email);
+
+  const telephone = cleanString(body.vcPhoneNumber ?? body.telephone);
+
+  if (!vcLastName || !vcFirstName) {
+    return sendError(res, 400, "Le nom et le prénom sont obligatoires.");
+  }
+
+  if (!email && !telephone) {
+    return sendError(res, 400, "Un email ou un téléphone est obligatoire.");
+  }
+
+  if (email && !isValidEmail(email)) {
+    return sendError(res, 400, "Adresse email invalide.");
+  }
+
+  if (!isValidPassword(body.password)) {
+    return sendError(
+      res,
+      400,
+      "Le mot de passe doit contenir au moins 8 caractères et au maximum 72 octets.",
+    );
+  }
+
+  const newManager = await UserDAL.createManagerAndAssign({
+    vcLastName,
+
+    vcFirstName,
+
+    vcEmail: email,
+
+    vcPhoneNumber: telephone,
+
+    vcAddress: body.vcAddress ?? body.adresse,
+
+    password: body.password,
+
+    storeId,
+
+    companyId: assignment.companyId,
+
+    createdByUserId: context.profile.userId,
+  });
+
+  // Envoyer un email de bienvenue.
+  // Aucun mot de passe n'est envoyé.
+
+  await notifyUser(
+    "creation_compte",
+
+    newManager,
+
+    "sendAccountCreated",
+
+    {
+      companyName:
+        newManager?.vcCompanyName || assignment.vcCompanyName || "concernée",
+
+      roleName: "gérant",
+    },
+  );
+
+  return res.status(201).json({
+    success: true,
+
+    message: "Gérant créé et affecté avec succès.",
+
+    data: newManager,
+  });
+});
+
+/* =====================================================
+   14. CREATION D'UN CAISSIER
+   ===================================================== */
+
+exports.createCashier = asyncHandler(async (req, res) => {
+  const context = await getAuthenticatedContext(req);
+
+  if (!context) {
+    return sendError(res, 401, "Authentification obligatoire.");
+  }
+
+  const assignment = getCurrentAssignment(req, context);
+
+  const role = normalizeRole(assignment?.roleCode);
+
+  if (!["ADMIN", "MANAGER"].includes(role)) {
+    return sendError(res, 403, "Vous ne pouvez pas créer un caissier.");
+  }
+
+  const body = req.body || {};
+
+  const storeId = parseId(
+    body.storeId ?? body.boutiqueId ?? body.boutique ?? req.user.storeId,
+  );
+
+  if (!storeId) {
+    return sendError(res, 400, "Veuillez sélectionner une boutique.");
+  }
+
+  if (role === "MANAGER") {
+    const authorizedStore = context.stores.some(
+      (store) =>
+        Number(store.storeId) === storeId &&
+        Number(store.companyId) === Number(assignment.companyId),
+    );
+
+    if (!authorizedStore || Number(req.user.storeId) !== storeId) {
+      return sendError(
+        res,
+        403,
+        "Vous ne pouvez pas créer un caissier dans cette boutique.",
+      );
+    }
+  }
+
+  const { vcLastName, vcFirstName } = extractNames(body);
+
+  const email = normalizeEmail(body.vcEmail ?? body.email);
+
+  const telephone = cleanString(body.vcPhoneNumber ?? body.telephone);
+
+  if (!vcLastName || !vcFirstName) {
+    return sendError(res, 400, "Le nom et le prénom sont obligatoires.");
+  }
+
+  if (!email && !telephone) {
+    return sendError(res, 400, "Un email ou un téléphone est obligatoire.");
+  }
+
+  if (email && !isValidEmail(email)) {
+    return sendError(res, 400, "Adresse email invalide.");
+  }
+
+  if (!isValidPassword(body.password)) {
+    return sendError(
+      res,
+      400,
+      "Le mot de passe doit contenir au moins 8 caractères et au maximum 72 octets.",
+    );
+  }
+
+  const newCashier = await UserDAL.createCashierAndAssign({
+    vcLastName,
+
+    vcFirstName,
+
+    vcEmail: email,
+
+    vcPhoneNumber: telephone,
+
+    vcAddress: body.vcAddress ?? body.adresse,
+
+    password: body.password,
+
+    storeId,
+
+    createdByUserId: context.profile.userId,
+  });
+
+  // Notification de bienvenue du caissier.
+
+  await notifyUser(
+    "creation_compte",
+
+    newCashier,
+
+    "sendAccountCreated",
+
+    {
+      companyName:
+        newCashier?.vcCompanyName || assignment.vcCompanyName || "concernée",
+
+      roleName: "caissier",
+    },
+  );
+
+  return res.status(201).json({
+    success: true,
+
+    message: "Caissier créé et affecté avec succès.",
+
+    data: newCashier,
+  });
+});
+
+/* =====================================================
+   15. MODIFICATION D'UN UTILISATEUR
+   ===================================================== */
+
+exports.updateUser = asyncHandler(async (req, res) => {
+  const context = await getAuthenticatedContext(req);
+
+  if (!context) {
+    return sendError(res, 401, "Authentification obligatoire.");
+  }
+
+  const demandeurId = context.profile.userId;
+
+  const userId = parseId(req.params.id);
+
+  if (!userId) {
+    return sendError(res, 400, "Identifiant utilisateur invalide.");
+  }
+
+  const body = req.body || {};
+
+  const assignment = getCurrentAssignment(req, context);
+
+  const role = normalizeRole(assignment?.roleCode);
+
+  const superAdmin = isSuperAdmin(context);
+
+  if (!superAdmin && !["ADMIN", "MANAGER"].includes(role)) {
+    return sendError(res, 403, "Modification non autorisée.");
+  }
+
+  /* PROTECTION DES CHAMPS SENSIBLES */
+
+  const forbiddenFields = [
+    "userId",
+    "utilisateurId",
+    "companyId",
+    "entrepriseId",
+    "storeId",
+    "boutiqueId",
+    "boutique",
+    "roleId",
+    "roleCode",
+    "role",
+    "estEditeur",
+    "vcPasswordHash",
+    "vcMotDePasseHash",
+  ];
+
+  const forbiddenField = forbiddenFields.find((field) =>
+    Object.prototype.hasOwnProperty.call(body, field),
+  );
+
+  if (forbiddenField) {
+    return sendError(
+      res,
+      400,
+      `Le champ ${forbiddenField} ne peut pas être modifié par cette route.`,
+    );
+  }
+
+  // Un administrateur ne peut pas remplacer
+  // directement le mot de passe d'un autre utilisateur.
+
+  if (body.password || body.newPassword) {
+    return sendError(
+      res,
+      400,
+      "Utilisez la procédure sécurisée de récupération du mot de passe.",
+    );
+  }
+
+  const active = body.active ?? body.btIsActive;
+
+  const profileFields = [
+    "nom",
+    "prenom",
+    "vcLastName",
+    "vcFirstName",
+    "email",
+    "vcEmail",
+    "telephone",
+    "vcPhoneNumber",
+    "adresse",
+    "vcAddress",
+  ];
+
+  const profileRequested = profileFields.some(
+    (field) => body[field] !== undefined,
+  );
+
+  const statusRequested = active !== undefined;
+
+  if (statusRequested && !isBoolean(active)) {
+    return sendError(res, 400, "Le statut doit être true ou false.");
+  }
+
+  // Séparer les opérations pour éviter
+  // les mises à jour partielles.
+
+  if (profileRequested && statusRequested) {
+    return sendError(res, 400, "Modifiez le profil et le statut séparément.");
+  }
+
+  /* ACTIVATION OU DESACTIVATION */
+
+  if (statusRequested) {
+    const result = await UserDAL.setActive(
+      userId,
+
+      active,
+
+      demandeurId,
+    );
+
+    await notifyUser(
+      "statut_compte",
+
+      result,
+
+      "sendAccountStatusChanged",
+
+      {
+        isActive: active,
+      },
+    );
+
+    return res.json({
+      success: true,
+
+      message: active ? "Utilisateur activé." : "Utilisateur désactivé.",
+
+      data: result,
+    });
+  }
+
+  /* MODIFICATION DU PROFIL */
+
+  if (!profileRequested) {
+    return sendError(res, 400, "Aucune information à modifier.");
+  }
+
+  if (!superAdmin && role === "MANAGER" && demandeurId !== userId) {
+    return sendError(
+      res,
+      403,
+      "La modification du profil d’un autre utilisateur est réservée à son administrateur autorisé.",
+    );
+  }
+
+  const updateData = {};
+
+  if (body.nom !== undefined || body.vcLastName !== undefined) {
+    const names = extractNames(body);
+
+    updateData.vcLastName = names.vcLastName;
+
+    updateData.vcFirstName = names.vcFirstName;
+  } else if (body.prenom !== undefined || body.vcFirstName !== undefined) {
+    updateData.vcFirstName = cleanString(body.vcFirstName ?? body.prenom);
+  }
+
+  if (body.email !== undefined || body.vcEmail !== undefined) {
+    const email = normalizeEmail(body.vcEmail ?? body.email);
+
+    if (email && !isValidEmail(email)) {
+      return sendError(res, 400, "Adresse email invalide.");
+    }
+
+    updateData.vcEmail = email;
+  }
+
+  if (body.telephone !== undefined || body.vcPhoneNumber !== undefined) {
+    updateData.vcPhoneNumber = body.vcPhoneNumber ?? body.telephone;
+  }
+
+  if (body.adresse !== undefined || body.vcAddress !== undefined) {
+    updateData.vcAddress = body.vcAddress ?? body.adresse;
+  }
+
+  const updated = await UserDAL.update(
+    userId,
+
+    updateData,
+
+    null,
+
+    demandeurId,
+  );
+
+  if (!updated) {
+    return sendError(res, 404, "Utilisateur introuvable.");
+  }
+
+  return res.json({
+    success: true,
+
+    message: "Utilisateur mis à jour avec succès.",
+
+    data: updated,
+  });
+});
+
+
+========================================
+FICHIER : controllers\userController.js
+========================================
+
+/**
+ * @file userController.js
+ * @description Gestion des utilisateurs, profils,
+ * statuts, affectations et notifications email.
+ *
+ * Base de données : GestionsBoutiquesV3.
+ * Notifications : EmailService / Nodemailer.
+ *
+ * @module Controllers/User
+ */
+
+'use strict';
+
+const UserDAL = require('../dal/userDAL');
+const EmailService = require('../services/emailService');
+const asyncHandler = require('../middleware/asyncHandler');
+
+/* =====================================================
+   FONCTIONS UTILITAIRES
+   ===================================================== */
+
+/**
+ * Convertit une valeur en identifiant SQL valide.
+ */
+function parseId(value) {
+    if (
+        value === null ||
+        value === undefined ||
+        value === '' ||
+        typeof value === 'boolean'
+    ) {
+        return null;
+    }
+
+    const id = Number(value);
+
+    if (
+        !Number.isInteger(id) ||
+        id <= 0 ||
+        id > 2147483647
+    ) {
+        return null;
+    }
+
+    return id;
+}
+
+/**
+ * Normalise les codes de rôle.
+ */
+function normalizeRole(roleCode) {
+    const role = String(roleCode || '')
+        .trim()
+        .toUpperCase();
+
+    return role === 'CAISSIER'
+        ? 'CASHIER'
+        : role;
+}
+
+/**
+ * Retourne une réponse d'erreur.
+ */
+function sendError(res, status, message) {
+    return res.status(status).json({
+        success: false,
+        message
+    });
+}
+
+/**
+ * Vérifie la validité d'une adresse email.
+ */
+function isValidEmail(email) {
+    return (
+        typeof email === 'string' &&
+        email.length <= 100 &&
+        /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+    );
+}
+
+/**
+ * Charge les habilitations réelles de l'utilisateur.
+ *
+ * Les informations sensibles ne sont pas déterminées
+ * uniquement à partir du contenu du JWT.
+ */
+async function getAuthenticatedContext(req) {
+    const userId = parseId(req.user?.userId);
+
+    if (!userId) {
+        return null;
+    }
+
+    const profile = await UserDAL.findById(userId);
+
+    if (!profile || !profile.btIsActive) {
+        return null;
+    }
+
+    return UserDAL.getContext(userId);
+}
+
+/**
+ * Vérifie si l'utilisateur possède réellement
+ * une habilitation SUPER_ADMIN.
+ */
+function isSuperAdmin(context) {
+    return (
+        context?.capabilities?.isSuperAdmin === true &&
+        context?.estEditeur === true &&
+        context?.globalRole?.globalRoleCode === 'SUPER_ADMIN'
+    );
+}
+
+/**
+ * Récupère l'affectation active à une entreprise.
+ */
+function getCompanyAssignment(context, companyId) {
+    return (context?.companies || []).find(
+        company =>
+            Number(company.companyId) ===
+            Number(companyId)
+    ) || null;
+}
+
+/* =====================================================
+   GESTION CENTRALISEE DES NOTIFICATIONS EMAIL
+   ===================================================== */
+
+/**
+ * Exécute un envoi sans compromettre une opération
+ * métier déjà enregistrée dans SQL Server.
+ */
+async function notifySafely(event, action) {
+    try {
+
+        const result = await action();
+
+        if (result?.success === false) {
+            console.error(
+                '[EMAIL] Envoi non accepté :',
+                event
+            );
+        }
+
+    } catch (err) {
+
+        // Ne jamais journaliser les mots de passe,
+        // les jetons ou les liens de récupération.
+
+        console.error(
+            '[EMAIL] Échec :',
+            event,
+            err.code || err.name
+        );
+    }
+}
+
+/**
+ * Envoie une notification à un utilisateur
+ * disposant d'une adresse email valide.
+ */
+async function notifyUser(
+    event,
+    user,
+    method,
+    extra = {}
+) {
+    if (!isValidEmail(user?.vcEmail)) {
+        return;
+    }
+
+    await notifySafely(event, () =>
+        EmailService[method]({
+            ...extra,
+
+            to: user.vcEmail,
+
+            recipientName:
+                user.vcFirstName ||
+                user.vcPrenom ||
+                ''
+        })
+    );
+}
+
+/* =====================================================
+   1. CREATION D'UN CAISSIER
+   ===================================================== */
+
+exports.createCashier = asyncHandler(async (req, res) => {
+
+    const demandeurId = parseId(req.user?.userId);
+
+    if (!demandeurId) {
+        return sendError(
+            res,
+            401,
+            'Authentification obligatoire.'
+        );
+    }
+
+    const context = await getAuthenticatedContext(req);
+
+    if (!context) {
+        return sendError(
+            res,
+            401,
+            'Compte introuvable ou désactivé.'
+        );
+    }
+
+    const companyId = parseId(req.user.companyId);
+
+    const assignment = getCompanyAssignment(
+        context,
+        companyId
+    );
+
+    const roleCode = normalizeRole(
+        assignment?.roleCode
+    );
+
+    /* Seuls ADMIN et MANAGER sont autorisés. */
+
+    if (!['ADMIN', 'MANAGER'].includes(roleCode)) {
+        return sendError(
+            res,
+            403,
+            'Vous ne pouvez pas créer un caissier.'
+        );
+    }
+
+    const body = req.body || {};
+
+    let storeId = null;
+
+    /* =================================================
+       CAS DU MANAGER
+       ================================================= */
+
+    if (roleCode === 'MANAGER') {
+
+        storeId = parseId(req.user.storeId);
+
+        if (!storeId) {
+            return sendError(
+                res,
+                403,
+                'Le gérant doit être connecté à sa boutique.'
+            );
+        }
+
+        // Interdire le changement de boutique
+        // depuis le corps de la requête.
+
+        if (
+            body.storeId !== undefined &&
+            body.storeId !== null &&
+            parseId(body.storeId) !== storeId
+        ) {
+            return sendError(
+                res,
+                403,
+                'Vous ne pouvez pas créer un caissier dans cette boutique.'
+            );
+        }
+
+        const authorizedStore =
+            context.stores.some(
+                store =>
+                    Number(store.storeId) === storeId &&
+                    Number(store.companyId) === companyId
+            );
+
+        if (!authorizedStore) {
+            return sendError(
+                res,
+                403,
+                'Cette boutique ne vous est pas affectée.'
+            );
+        }
+    }
+
+    /* =================================================
+       CAS DE L'ADMIN
+       ================================================= */
+
+    if (roleCode === 'ADMIN') {
+
+        storeId = parseId(
+            body.storeId ?? req.user.storeId
+        );
+
+        if (!storeId) {
+            return sendError(
+                res,
+                400,
+                'La boutique est obligatoire.'
+            );
+        }
+
+        // La procédure uspCreerCaissier vérifiera
+        // que la boutique appartient réellement
+        // à l'entreprise de l'ADMIN.
+    }
+
+    /* =================================================
+       VALIDATION DES INFORMATIONS
+       ================================================= */
+
+    if (
+        typeof body.vcLastName !== 'string' ||
+        !body.vcLastName.trim() ||
+        typeof body.vcFirstName !== 'string' ||
+        !body.vcFirstName.trim()
+    ) {
+        return sendError(
+            res,
+            400,
+            'Le nom et le prénom sont obligatoires.'
+        );
+    }
+
+    const email =
+        typeof body.vcEmail === 'string'
+            ? body.vcEmail.trim().toLowerCase() || null
+            : null;
+
+    const telephone =
+        typeof body.vcPhoneNumber === 'string'
+            ? body.vcPhoneNumber.trim() || null
+            : null;
+
+    if (!email && !telephone) {
+        return sendError(
+            res,
+            400,
+            'Un email ou un téléphone est obligatoire.'
+        );
+    }
+
+    if (email && !isValidEmail(email)) {
+        return sendError(
+            res,
+            400,
+            'Adresse email invalide.'
+        );
+    }
+
+    if (
+        typeof body.password !== 'string' ||
+        body.password.length < 8 ||
+        Buffer.byteLength(body.password, 'utf8') > 72
+    ) {
+        return sendError(
+            res,
+            400,
+            'Le mot de passe doit contenir au moins 8 caractères et au maximum 72 octets.'
+        );
+    }
+
+    /* =================================================
+       CREATION DU CAISSIER
+       ================================================= */
+
+    const data = await UserDAL.createCashierAndAssign({
+
+        vcLastName: body.vcLastName,
+
+        vcFirstName: body.vcFirstName,
+
+        vcEmail: email,
+
+        vcPhoneNumber: telephone,
+
+        vcAddress: body.vcAddress,
+
+        password: body.password,
+
+        storeId,
+
+        createdByUserId: demandeurId
+    });
+
+    if (!data) {
+        return sendError(
+            res,
+            500,
+            'La création du caissier a échoué.'
+        );
+    }
+
+    /* =================================================
+       NOTIFICATION DE BIENVENUE
+       ================================================= */
+
+    // Utiliser les informations retournées par SQL Server.
+    // Aucun mot de passe n'est transmis par email.
+
+    await notifyUser(
+        'creation_caissier',
+
+        data,
+
+        'sendAccountCreated',
+
+        {
+            companyName:
+                data.vcCompanyName ||
+                data.vcNomEntreprise ||
+                assignment.vcCompanyName ||
+                'concernée',
+
+            roleName: 'caissier'
+        }
+    );
+
+    return res.status(201).json({
+        success: true,
+        message: 'Caissier créé avec succès.',
+        data
+    });
+});
+
+/* =====================================================
+   2. MODIFICATION DE SON PROPRE PROFIL
+   ===================================================== */
+
+exports.updateMe = asyncHandler(async (req, res) => {
+
+    const userId = parseId(req.user?.userId);
+
+    if (!userId) {
+        return sendError(
+            res,
+            401,
+            'Authentification obligatoire.'
+        );
+    }
+
+    const context = await getAuthenticatedContext(req);
+
+    if (!context) {
+        return sendError(
+            res,
+            401,
+            'Compte introuvable ou désactivé.'
+        );
+    }
+
+    const body = req.body || {};
+
+    /* =================================================
+       PROTECTION DES CHAMPS SENSIBLES
+       ================================================= */
+
+    const forbiddenFields = [
+        'userId',
+        'utilisateurId',
+        'companyId',
+        'entrepriseId',
+        'storeId',
+        'boutiqueId',
+        'roleId',
+        'roleCode',
+        'vcCodeRole',
+        'btIsActive',
+        'btActif',
+        'estEditeur',
+        'vcPasswordHash',
+        'vcMotDePasseHash'
+    ];
+
+    const forbiddenField = forbiddenFields.find(
+        field =>
+            Object.prototype.hasOwnProperty.call(
+                body,
+                field
+            )
+    );
+
+    if (forbiddenField) {
+        return sendError(
+            res,
+            400,
+            `Le champ ${forbiddenField} ne peut pas être modifié.`
+        );
+    }
+
+    /* =================================================
+       CHANGEMENT VOLONTAIRE DU MOT DE PASSE
+       ================================================= */
+
+    const passwordRequested =
+        body.password !== undefined ||
+        body.newPassword !== undefined;
+
+    const profileFields = [
+        'vcLastName',
+        'vcFirstName',
+        'vcEmail',
+        'vcPhoneNumber',
+        'vcAddress'
+    ];
+
+    const profileRequested = profileFields.some(
+        field => body[field] !== undefined
+    );
+
+    // Les deux opérations sont séparées afin
+    // d'éviter une modification partielle.
+
+    if (passwordRequested && profileRequested) {
+        return sendError(
+            res,
+            400,
+            'Modifiez votre profil et votre mot de passe séparément.'
+        );
+    }
+
+    if (passwordRequested) {
+
+        const currentPassword =
+            body.currentPassword ??
+            body.oldPassword;
+
+        const newPassword =
+            body.newPassword ??
+            body.password;
+
+        const confirmPassword =
+            body.confirmPassword;
+
+        if (
+            typeof currentPassword !== 'string' ||
+            !currentPassword
+        ) {
+            return sendError(
+                res,
+                400,
+                'L’ancien mot de passe est obligatoire.'
+            );
+        }
+
+        if (
+            typeof newPassword !== 'string' ||
+            newPassword.length < 8
+        ) {
+            return sendError(
+                res,
+                400,
+                'Le nouveau mot de passe doit contenir au moins 8 caractères.'
+            );
+        }
+
+        if (
+            Buffer.byteLength(
+                newPassword,
+                'utf8'
+            ) > 72
+        ) {
+            return sendError(
+                res,
+                400,
+                'Le mot de passe dépasse la limite de 72 octets.'
+            );
+        }
+
+        if (
+            confirmPassword !== undefined &&
+            newPassword !== confirmPassword
+        ) {
+            return sendError(
+                res,
+                400,
+                'Les mots de passe ne correspondent pas.'
+            );
+        }
+
+        /* =============================================
+           MODIFICATION DU MOT DE PASSE DANS SQL SERVER
+           ============================================= */
+
+        const result = await UserDAL.changePassword(
+            userId,
+            currentPassword,
+            newPassword
+        );
+
+        if (!result?.success) {
+            return sendError(
+                res,
+                400,
+                'La modification du mot de passe a échoué.'
+            );
+        }
+
+        /* =============================================
+           NOTIFICATION DE SECURITE
+           ============================================= */
+
+        // Le mot de passe a déjà été modifié.
+        // Un échec de messagerie ne doit pas annuler
+        // cette opération.
+
+        await notifySafely(
+            'modification_mot_de_passe',
+
+            async () => {
+
+                const user = await UserDAL.findById(
+                    userId
+                );
+
+                if (!isValidEmail(user?.vcEmail)) {
+                    return;
+                }
+
+                return EmailService.sendPasswordChanged({
+
+                    to: user.vcEmail,
+
+                    recipientName:
+                        user.vcFirstName || ''
+                });
+            }
+        );
+
+        return res.json({
+            success: true,
+
+            message:
+                'Mot de passe modifié avec succès.',
+
+            data: result
+        });
+    }
+
+    /* =================================================
+       MODIFICATION DU PROFIL
+       ===================================================== */
+
+    if (!profileRequested) {
+        return sendError(
+            res,
+            400,
+            'Aucune information à modifier.'
+        );
+    }
+
+    if (
+        body.vcEmail !== undefined &&
+        body.vcEmail !== null &&
+        body.vcEmail !== ''
+    ) {
+        if (
+            typeof body.vcEmail !== 'string' ||
+            !isValidEmail(body.vcEmail.trim())
+        ) {
+            return sendError(
+                res,
+                400,
+                'Adresse email invalide.'
+            );
+        }
+    }
+
+    const data = {
+        vcLastName: body.vcLastName,
+        vcFirstName: body.vcFirstName,
+        vcEmail: body.vcEmail,
+        vcPhoneNumber: body.vcPhoneNumber,
+        vcAddress: body.vcAddress
+    };
+
+    const user = await UserDAL.update(
+        userId,
+        data,
+        null,
+        userId
+    );
+
+    if (!user) {
+        return sendError(
+            res,
+            404,
+            'Utilisateur introuvable.'
+        );
+    }
+
+    return res.json({
+        success: true,
+        message: 'Profil modifié avec succès.',
+        data: user
+    });
+});
+
+/* =====================================================
+   3. CONSULTATION D'UN UTILISATEUR
+   ===================================================== */
+
+exports.getOne = asyncHandler(async (req, res) => {
+
+    const demandeurId = parseId(req.user?.userId);
+
+    const utilisateurId = parseId(
+        req.params.userId
+    );
+
+    if (!demandeurId) {
+        return sendError(
+            res,
+            401,
+            'Authentification obligatoire.'
+        );
+    }
+
+    if (!utilisateurId) {
+        return sendError(
+            res,
+            400,
+            'Identifiant utilisateur invalide.'
+        );
+    }
+
+    const context = await getAuthenticatedContext(req);
+
+    if (!context) {
+        return sendError(
+            res,
+            401,
+            'Compte introuvable ou désactivé.'
+        );
+    }
+
+    /* =================================================
+       CAS 1 : CONSULTATION DE SON PROPRE PROFIL
+       ================================================= */
+
+    if (demandeurId === utilisateurId) {
+        return res.json({
+            success: true,
+            data: context.profile
+        });
+    }
+
+    /* =================================================
+       CAS 2 : SUPER_ADMIN
+       ================================================= */
+
+    if (isSuperAdmin(context)) {
+
+        const user = await UserDAL.findById(
+            utilisateurId
+        );
+
+        if (!user) {
+            return sendError(
+                res,
+                404,
+                'Utilisateur introuvable.'
+            );
+        }
+
+        return res.json({
+            success: true,
+            data: user
+        });
+    }
+
+    /* =================================================
+       CAS 3 : ADMIN
+       ================================================= */
+
+    const companyId = parseId(req.user.companyId);
+
+    const assignment = getCompanyAssignment(
+        context,
+        companyId
+    );
+
+    const roleCode = normalizeRole(
+        assignment?.roleCode
+    );
+
+    if (roleCode === 'ADMIN') {
+
+        // La procédure SQL vérifie les droits
+        // du demandeur sur cette entreprise.
+
+        const users = await UserDAL.listByCompany(
+            companyId,
+            demandeurId,
+            null
+        );
+
+        const user = users.find(
+            item =>
+                Number(item.userId) === utilisateurId
+        );
+
+        if (!user) {
+            return sendError(
+                res,
+                404,
+                'Utilisateur introuvable.'
+            );
+        }
+
+        return res.json({
+            success: true,
+            data: user
+        });
+    }
+
+    /* =================================================
+       CAS 4 : MANAGER
+
+       Consultation limitée aux caissiers affectés
+       à sa boutique active.
+       ================================================= */
+
+    if (roleCode === 'MANAGER') {
+
+        const storeId = parseId(req.user.storeId);
+
+        const authorizedStore =
+            context.stores.some(
+                store =>
+                    Number(store.storeId) === storeId &&
+                    Number(store.companyId) === companyId
+            );
+
+        if (!storeId || !authorizedStore) {
+            return sendError(
+                res,
+                403,
+                'Vous ne gérez pas cette boutique.'
+            );
+        }
+
+        const target = await UserDAL.findById(
+            utilisateurId
+        );
+
+        if (!target) {
+            return sendError(
+                res,
+                404,
+                'Utilisateur introuvable.'
+            );
+        }
+
+        // Les comptes désactivés ne peuvent pas
+        // utiliser uspObtenirContexteUtilisateur.
+
+        if (!target.btIsActive) {
+
+            const disabledUsers =
+                await UserDAL.getDeletedUsers(
+                    demandeurId,
+                    companyId,
+                    storeId
+                );
+
+            const disabledUser = disabledUsers.find(
+                item =>
+                    Number(item.userId) === utilisateurId
+            );
+
+            if (!disabledUser) {
+                return sendError(
+                    res,
+                    404,
+                    'Utilisateur introuvable.'
+                );
+            }
+
+            return res.json({
+                success: true,
+                data: disabledUser
+            });
+        }
+
+        const targetContext =
+            await UserDAL.getContext(utilisateurId);
+
+        const targetAssignment =
+            getCompanyAssignment(
+                targetContext,
+                companyId
+            );
+
+        const targetRole = normalizeRole(
+            targetAssignment?.roleCode
+        );
+
+        const sameStore =
+            targetContext.stores.some(
+                store =>
+                    Number(store.storeId) === storeId &&
+                    Number(store.companyId) === companyId
+            );
+
+        if (
+            targetRole !== 'CASHIER' ||
+            !sameStore ||
+            isSuperAdmin(targetContext)
+        ) {
+            return sendError(
+                res,
+                404,
+                'Utilisateur introuvable.'
+            );
+        }
+
+        return res.json({
+            success: true,
+            data: targetContext.profile
+        });
+    }
+
+    /* =================================================
+       CAS 5 : CAISSIER OU AUTRE ROLE
+       ================================================= */
+
+    return sendError(
+        res,
+        403,
+        'Vous ne pouvez pas consulter cet utilisateur.'
+    );
+});
+
+/* =====================================================
+   4. ACTIVATION / DESACTIVATION D'UN UTILISATEUR
+   ===================================================== */
+
+exports.setActive = asyncHandler(async (req, res) => {
+
+    const demandeurId = parseId(req.user?.userId);
+
+    const utilisateurId = parseId(
+        req.params.userId
+    );
+
+    if (!demandeurId) {
+        return sendError(
+            res,
+            401,
+            'Authentification obligatoire.'
+        );
+    }
+
+    if (!utilisateurId) {
+        return sendError(
+            res,
+            400,
+            'Identifiant utilisateur invalide.'
+        );
+    }
+
+    const value = req.body?.btIsActive;
+
+    /* Refuser les valeurs ambiguës. */
+
+    if (
+        value !== true &&
+        value !== false &&
+        value !== 1 &&
+        value !== 0
+    ) {
+        return sendError(
+            res,
+            400,
+            'btIsActive doit être true ou false.'
+        );
+    }
+
+    const btIsActive =
+        value === true || value === 1;
+
+    /* Interdire l'auto-désactivation. */
+
+    if (
+        demandeurId === utilisateurId &&
+        !btIsActive
+    ) {
+        return sendError(
+            res,
+            403,
+            'Vous ne pouvez pas désactiver votre propre compte.'
+        );
+    }
+
+    /*
+     * uspModifierStatutUtilisateur vérifie :
+     *
+     * - Le statut actif du demandeur.
+     * - Les habilitations SUPER_ADMIN.
+     * - L'appartenance à la même entreprise.
+     * - Les affectations du MANAGER.
+     * - La protection du dernier SUPER_ADMIN.
+     *
+     * Aucune donnée utilisateur n'est supprimée.
+     */
+
+    const user = await UserDAL.setActive(
+        utilisateurId,
+        btIsActive,
+        demandeurId
+    );
+
+    if (!user) {
+        return sendError(
+            res,
+            404,
+            'Utilisateur introuvable.'
+        );
+    }
+
+    /* =================================================
+       NOTIFICATION DU NOUVEAU STATUT
+       ================================================= */
+
+    await notifyUser(
+
+        'modification_statut_utilisateur',
+
+        user,
+
+        'sendAccountStatusChanged',
+
+        {
+            isActive: btIsActive
+        }
+    );
+
+    return res.json({
+        success: true,
+
+        message: btIsActive
+            ? 'Utilisateur activé avec succès.'
+            : 'Utilisateur désactivé avec succès.',
+
+        data: user
+    });
+});
+
+/* =====================================================
+   5. AFFECTATION D'UN ROLE A UNE ENTREPRISE
+   ===================================================== */
+
+/**
+ * Fonction temporairement indisponible.
+ *
+ * Les anciennes procédures d'affectation
+ * ne sont pas compatibles avec V3.
+ *
+ * Cette route sera réactivée après la migration
+ * de userCompanyDAL.js.
+ */
+
+exports.assignCompanyRole = asyncHandler(
+    async (req, res) => {
+
+        return sendError(
+            res,
+            501,
+            'La gestion des affectations aux entreprises est en cours de migration.'
+        );
+    }
+);
+
+/* =====================================================
+   6. AFFECTATION D'UN UTILISATEUR A UNE BOUTIQUE
+   ===================================================== */
+
+/**
+ * Fonction temporairement indisponible.
+ *
+ * Dans V3, le rôle est porté par l'affectation
+ * à l'entreprise et non par l'affectation
+ * à la boutique.
+ *
+ * Cette route sera réactivée après la migration
+ * de userStoreDAL.js.
+ */
+
+exports.assignStoreRole = asyncHandler(
+    async (req, res) => {
+
+        return sendError(
+            res,
+            501,
+            'La gestion des affectations aux boutiques est en cours de migration.'
+        );
+    }
+);
+
+
+========================================
+FICHIER : routes\authRoutes.js
+========================================
+/**
+ * @file authRoutes.js
+ * @description Routes d'authentification.
+ * @module Routes/Auth
+ */
+
+const router = require('express').Router();
+const ctrl = require('../controllers/authController');
+
+const { protect, requireRole } = require('../middleware/authMiddleware');
+
+// ==========================================
+// ROUTES PUBLIQUES (Pas besoin d'être connecté)
+// ==========================================
+router.post('/register', ctrl.register);
+router.post('/login', ctrl.login);
+
+// ✅ NOUVELLES ROUTES : Mot de passe oublié
+router.post('/forgot-password', ctrl.forgotPassword);
+router.post('/reset-password', ctrl.resetPassword);
+
+
+// ==========================================
+// ROUTES PROTÉGÉES (Utilisateur connecté)
+// ==========================================
+router.get('/me', protect, ctrl.me);
+
+// ✅ Notifications
+router.get('/notifications', protect, ctrl.getNotifications);
+router.get('/all-notifications', protect, ctrl.getAllNotifications);
+router.put('/notifications/read-all', protect, ctrl.markAllNotificationsRead);
+router.put('/notifications/:id/read', protect, ctrl.markNotificationRead);
+
+// ✅ Liste utilisateurs
+router.get('/users', protect, ctrl.getUsers);
+
+// ✅ Workflow utilisateur
+router.get('/users/deleted', protect, requireRole('SUPER_ADMIN', 'ADMIN'), ctrl.getDeletedUsers);
+router.put('/users/:id', protect, requireRole('SUPER_ADMIN', 'ADMIN', 'MANAGER'), ctrl.updateUser);
+router.put('/users/:id/validate', protect, requireRole('SUPER_ADMIN'), ctrl.validateUser);
+router.put('/users/:id/reject', protect, requireRole('SUPER_ADMIN'), ctrl.rejectUser);
+
+// ✅ Création Gérant (Admin uniquement)
+router.post('/create-manager', protect, requireRole('ADMIN'), ctrl.createManager);
+
+// ✅ Création Caissier (Gérant et Admin autorisés)
+router.post('/create-cashier', protect, requireRole('ADMIN', 'MANAGER'), ctrl.createCashier);
+
+// ✅ Workflow d'inscription
+router.get('/admin-registrations/pending', protect, requireRole('SUPER_ADMIN'), ctrl.pendingRegistrations);
+router.put('/admin-registrations/:id/process', protect, requireRole('SUPER_ADMIN'), ctrl.processRegistration);
+
+module.exports = router;
+
+========================================
+FICHIER : routes\userRoutes.js
+========================================
+/**
+ * @file userRoutes.js
+ * @description Routes utilisateurs.
+ * @module Routes/User
+ */
+
+const router = require('express').Router();
+const ctrl = require('../controllers/userController');
+const { protect, requireRole } = require('../middleware/authMiddleware');
+
+// Toutes les routes ci-dessous nécessitent d'être connecté
+router.use(protect);
+
+// ✅ CORRECTION : Ouvert au Manager, mais aussi à l'Admin et au SuperAdmin
+router.post('/cashiers', requireRole('SUPER_ADMIN', 'ADMIN', 'MANAGER'), ctrl.createCashier);
+
+router.put('/me', ctrl.updateMe);
+router.get('/:userId', ctrl.getOne);
+
+// L'activation/désactivation est gérée par SQL, mais on limite l'accès aux admins
+router.put('/:userId/active', requireRole('SUPER_ADMIN', 'ADMIN'), ctrl.setActive);
+
+router.post('/:userId/company-roles', requireRole('SUPER_ADMIN'), ctrl.assignCompanyRole);
+router.post('/:userId/store-roles', requireRole('SUPER_ADMIN', 'ADMIN', 'MANAGER'), ctrl.assignStoreRole);
+
+module.exports = router;

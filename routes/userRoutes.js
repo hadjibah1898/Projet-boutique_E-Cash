@@ -5,22 +5,52 @@
  */
 
 const router = require('express').Router();
-const ctrl = require('../controllers/userController');
-const { protect, requireRole } = require('../middleware/authMiddleware');
 
-// Toutes les routes ci-dessous nécessitent d'être connecté
+const ctrl = require('../controllers/userController');
+
+const {
+  protect,
+  requireRole
+} = require('../middleware/authMiddleware');
+
+// Toutes les routes nécessitent une authentification.
 router.use(protect);
 
-// ✅ CORRECTION : Ouvert au Manager, mais aussi à l'Admin et au SuperAdmin
-router.post('/cashiers', requireRole('SUPER_ADMIN', 'ADMIN', 'MANAGER'), ctrl.createCashier);
+// Création d'un caissier par un ADMIN ou un MANAGER.
+// SQL Server contrôle les autorisations métier.
+router.post(
+  '/cashiers',
+  requireRole('ADMIN', 'MANAGER'),
+  ctrl.createCashier
+);
 
+// Modification du profil personnel.
 router.put('/me', ctrl.updateMe);
+
+// Consultation d'un utilisateur.
+// Le controller doit contrôler le périmètre autorisé.
 router.get('/:userId', ctrl.getOne);
 
-// L'activation/désactivation est gérée par SQL, mais on limite l'accès aux admins
-router.put('/:userId/active', requireRole('SUPER_ADMIN', 'ADMIN'), ctrl.setActive);
+// Activation et désactivation.
+router.put(
+  '/:userId/active',
+  requireRole('SUPER_ADMIN', 'ADMIN'),
+  ctrl.setActive
+);
 
-router.post('/:userId/company-roles', requireRole('SUPER_ADMIN'), ctrl.assignCompanyRole);
-router.post('/:userId/store-roles', requireRole('SUPER_ADMIN', 'ADMIN', 'MANAGER'), ctrl.assignStoreRole);
+// Route conservée pour la compatibilité.
+// L'affectation directe reste indisponible dans le DAL.
+router.post(
+  '/:userId/company-roles',
+  requireRole('SUPER_ADMIN'),
+  ctrl.assignCompanyRole
+);
+
+// Affectation d'un employé à une boutique.
+router.post(
+  '/:userId/store-roles',
+  requireRole('ADMIN', 'MANAGER'),
+  ctrl.assignStoreRole
+);
 
 module.exports = router;

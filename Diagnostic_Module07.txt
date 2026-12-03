@@ -1,0 +1,1670 @@
+/**
+ * @file storeRoutes.js
+ * @description Routes de gestion des boutiques.
+ * @module Routes/Store
+ */
+
+const router = require('express').Router();
+
+const ctrl = require('../controllers/storeController');
+
+const {
+    protect,
+    requireRole
+} = require('../middleware/authMiddleware');
+
+router.use(protect);
+
+// Consultation des boutiques
+router.get(
+    '/company/:companyId',
+    requireRole('ADMIN', 'MANAGER', 'CASHIER'),
+    ctrl.getByCompany
+);
+
+// Gestion des utilisateurs d'une boutique
+router.get(
+    '/:storeId/users',
+    requireRole('ADMIN', 'MANAGER'),
+    ctrl.listUsers
+);
+
+router.post(
+    '/:storeId/users',
+    requireRole('ADMIN', 'MANAGER'),
+    ctrl.assignUser
+);
+
+// Activation et desactivation logique
+router.patch(
+    '/:storeId/deactivate',
+    requireRole('ADMIN'),
+    ctrl.deactivate
+);
+
+router.patch(
+    '/:storeId/activate',
+    requireRole('ADMIN'),
+    ctrl.activate
+);
+
+// Consultation individuelle
+router.get(
+    '/:storeId',
+    requireRole('ADMIN', 'MANAGER', 'CASHIER'),
+    ctrl.getOne
+);
+
+// Creation
+router.post(
+    '/',
+    requireRole('ADMIN'),
+    ctrl.create
+);
+
+// Modification
+router.put(
+    '/:storeId',
+    requireRole('ADMIN'),
+    ctrl.update
+);
+
+module.exports = router;
+/**
+ * @file storeController.js
+ * @description Gestion des boutiques et des affectations
+ * des utilisateurs.
+ *
+ * Base cible : GestionsBoutiquesV3.
+ *
+ * Regles metier :
+ * - Un utilisateur appartient a une seule entreprise.
+ * - Un ADMIN peut administrer plusieurs boutiques.
+ * - Un MANAGER appartient a une seule boutique.
+ * - Un CAISSIER appartient a une seule boutique.
+ * - Aucune suppression physique des boutiques.
+ *
+ * @module Controllers/Store
+ */
+
+const StoreDAL = require('../dal/storeDAL');
+const UserStoreDAL = require('../dal/userStoreDAL');
+const StoreAccessDAL = require('../dal/storeAccessDAL');
+const asyncHandler = require('../middleware/asyncHandler');
+
+// =====================================================
+// 1. OUTILS INTERNES
+// =====================================================
+
+/**
+ * Genere une erreur applicative.
+ */
+function createError(message, status = 400) {
+  const error = new Error(message);
+
+  error.status = status;
+
+  return error;
+}
+
+/**
+ * Valide un identifiant entier positif.
+ */
+function requirePositiveInt(value, name) {
+  const validType =
+    typeof value === 'number' ||
+    typeof value === 'string';
+
+  if (
+    !validType ||
+    (
+      typeof value === 'string' &&
+      !/^\d+$/.test(value.trim())
+    )
+  ) {
+    throw createError(
+      `${name} doit être un entier positif.`,
+      400
+    );
+  }
+
+  const parsed = Number(value);
+
+  if (
+    !Number.isInteger(parsed) ||
+    parsed <= 0 ||
+    parsed > 2147483647
+  ) {
+    throw createError(
+      `${name} est invalide.`,
+      400
+    );
+  }
+
+  return parsed;
+}
+
+/**
+ * Normalise les codes de roles.
+ */
+function normalizeRole(roleCode) {
+  const code = String(roleCode || '')
+    .trim()
+    .toUpperCase();
+
+  return code === 'CAISSIER'
+    ? 'CASHIER'
+    : code;
+}
+
+/**
+ * Recupere l'identifiant de l'utilisateur authentifie.
+ */
+function getUserId(req) {
+  if (!req.user) {
+    throw createError(
+      'Authentification obligatoire.',
+      401
+    );
+  }
+
+  return requirePositiveInt(
+    req.user.userId,
+    'userId'
+  );
+}
+
+/**
+ * Recupere le role authentifie.
+ */
+function getRole(req) {
+  getUserId(req);
+
+  return normalizeRole(
+    req.user.roleCode
+  );
+}
+
+/**
+ * Recupere l'entreprise de l'utilisateur connecte.
+ */
+function getCompanyId(req) {
+  getUserId(req);
+
+  const companyId = Number(
+    req.user.companyId
+  );
+
+  if (
+    !Number.isInteger(companyId) ||
+    companyId <= 0 ||
+    companyId > 2147483647
+  ) {
+    throw createError(
+      'Entreprise introuvable dans votre session.',
+      403
+    );
+  }
+
+  return companyId;
+}
+
+/**
+ * Verifie les roles autorises.
+ */
+function requireAllowedRole(req, ...roles) {
+  const currentRole = getRole(req);
+
+  const allowedRoles = roles.map(
+    normalizeRole
+  );
+
+  if (!allowedRoles.includes(currentRole)) {
+    throw createError(
+      'Vous ne disposez pas des autorisations nécessaires.',
+      403
+    );
+  }
+
+  return currentRole;
+}
+
+/**
+ * Verifie les identifiants entreprise transmis
+ * par le client.
+ *
+ * L'entreprise authentifiee reste la reference.
+ */
+function verifyCompanyScope(req, companyId) {
+  const sources = [
+    req.body,
+    req.query,
+    req.params
+  ];
+
+  const fields = [
+    'companyId',
+    'entrepriseId'
+  ];
+
+  for (const source of sources) {
+    if (!source) continue;
+
+    for (const field of fields) {
+      if (
+        !Object.prototype.hasOwnProperty.call(
+          source,
+          field
+        )
+      ) {
+        continue;
+      }
+
+      const requestedCompanyId =
+        requirePositiveInt(
+          source[field],
+          field
+        );
+
+      if (requestedCompanyId !== companyId) {
+        throw createError(
+          'Accès à une autre entreprise interdit.',
+          403
+        );
+      }
+    }
+  }
+}
+
+/**
+ * Recupere et verifie le contexte entreprise.
+ */
+function getCompanyContext(req) {
+  const userId = getUserId(req);
+  const companyId = getCompanyId(req);
+  const roleCode = getRole(req);
+
+  verifyCompanyScope(
+    req,
+    companyId
+  );
+
+  return {
+    userId,
+    companyId,
+    roleCode
+  };
+}
+
+/**
+ * Recupere la boutique courante d'un employe.
+ */
+function getCurrentStoreId(req) {
+  const storeId = Number(
+    req.user?.storeId
+  );
+
+  if (
+    !Number.isInteger(storeId) ||
+    storeId <= 0 ||
+    storeId > 2147483647
+  ) {
+    throw createError(
+      'Aucune boutique autorisée dans votre session.',
+      403
+    );
+  }
+
+  return storeId;
+}
+
+/**
+ * Verifie l'acces a une boutique active.
+ *
+ * Les autorisations sont confirmees dans SQL Server.
+ */
+async function verifyStoreAccess(req, storeId) {
+  const context = getCompanyContext(req);
+
+  const boutiqueId = requirePositiveInt(
+    storeId,
+    'storeId'
+  );
+
+  requireAllowedRole(
+    req,
+    'ADMIN',
+    'MANAGER',
+    'CASHIER'
+  );
+
+  if (
+    context.roleCode === 'MANAGER' ||
+    context.roleCode === 'CASHIER'
+  ) {
+    const currentStoreId =
+      getCurrentStoreId(req);
+
+    if (currentStoreId !== boutiqueId) {
+      throw createError(
+        'Vous ne pouvez accéder qu’à votre boutique.',
+        403
+      );
+    }
+  }
+
+  const authorized =
+    await StoreAccessDAL.verifyAccess({
+      userId: context.userId,
+      companyId: context.companyId,
+      storeId: boutiqueId
+    });
+
+  if (!authorized) {
+    throw createError(
+      'Boutique inaccessible ou non autorisée.',
+      403
+    );
+  }
+
+  return {
+    ...context,
+    storeId: boutiqueId
+  };
+}
+
+/**
+ * Prepare les donnees de creation ou modification.
+ *
+ * Les champs sensibles ne sont jamais transmis
+ * directement depuis le frontend.
+ */
+function prepareStoreData(body = {}) {
+  const allowedFields = [
+    'storeTypeId',
+    'vcStoreCode',
+    'vcStoreName',
+    'vcAddress',
+    'vcCity',
+    'vcPhoneNumber',
+    'dcLatitude',
+    'dcLongitude'
+  ];
+
+  const data = {};
+
+  for (const field of allowedFields) {
+    if (
+      Object.prototype.hasOwnProperty.call(
+        body,
+        field
+      )
+    ) {
+      data[field] = body[field];
+    }
+  }
+
+  return data;
+}
+
+/**
+ * Retourne une reponse boutique introuvable.
+ */
+function sendStoreNotFound(res) {
+  return res.status(404).json({
+    success: false,
+    message: 'Boutique introuvable.'
+  });
+}
+
+// =====================================================
+// 2. CREER UNE BOUTIQUE
+// =====================================================
+
+exports.create = asyncHandler(
+  async (req, res) => {
+
+    requireAllowedRole(
+      req,
+      'ADMIN'
+    );
+
+    const {
+      companyId,
+      userId
+    } = getCompanyContext(req);
+
+    const data = prepareStoreData(
+      req.body
+    );
+
+    const store = await StoreDAL.create({
+      ...data,
+      companyId,
+      createdByUserId: userId
+    });
+
+    if (!store) {
+      throw createError(
+        'La création de la boutique n’a retourné aucun résultat.',
+        500
+      );
+    }
+
+    return res.status(201).json({
+      success: true,
+      data: store
+    });
+  }
+);
+
+// =====================================================
+// 3. LISTER LES BOUTIQUES
+// =====================================================
+
+exports.getByCompany = asyncHandler(
+  async (req, res) => {
+
+    const roleCode = requireAllowedRole(
+      req,
+      'ADMIN',
+      'MANAGER',
+      'CASHIER'
+    );
+
+    const {
+      companyId
+    } = getCompanyContext(req);
+
+    /*
+     * ADMIN :
+     * Toutes les boutiques de son entreprise,
+     * actives et desactivees.
+     */
+
+    if (roleCode === 'ADMIN') {
+
+      const stores =
+        await StoreDAL.getByCompanyId(
+          companyId,
+          false
+        );
+
+      return res.json({
+        success: true,
+        data: stores || []
+      });
+    }
+
+    /*
+     * MANAGER et CASHIER :
+     * Uniquement leur boutique autorisee.
+     */
+
+    const storeId =
+      getCurrentStoreId(req);
+
+    await verifyStoreAccess(
+      req,
+      storeId
+    );
+
+    const store =
+      await StoreDAL.findById(
+        storeId,
+        companyId
+      );
+
+    return res.json({
+      success: true,
+      data: store ? [store] : []
+    });
+  }
+);
+
+// =====================================================
+// 4. DETAILS D'UNE BOUTIQUE
+// =====================================================
+
+exports.getOne = asyncHandler(
+  async (req, res) => {
+
+    const roleCode = requireAllowedRole(
+      req,
+      'ADMIN',
+      'MANAGER',
+      'CASHIER'
+    );
+
+    const {
+      companyId
+    } = getCompanyContext(req);
+
+    const storeId =
+      requirePositiveInt(
+        req.params.storeId,
+        'storeId'
+      );
+
+    /*
+     * L'ADMIN peut consulter une boutique
+     * desactivee de son entreprise.
+     *
+     * Les employes doivent disposer
+     * d'une affectation active.
+     */
+
+    if (roleCode !== 'ADMIN') {
+      await verifyStoreAccess(
+        req,
+        storeId
+      );
+    }
+
+    const store =
+      await StoreDAL.findById(
+        storeId,
+        companyId
+      );
+
+    if (!store) {
+      return sendStoreNotFound(res);
+    }
+
+    return res.json({
+      success: true,
+      data: store
+    });
+  }
+);
+
+// =====================================================
+// 5. MODIFIER UNE BOUTIQUE
+// =====================================================
+
+exports.update = asyncHandler(
+  async (req, res) => {
+
+    requireAllowedRole(
+      req,
+      'ADMIN'
+    );
+
+    const {
+      companyId
+    } = getCompanyContext(req);
+
+    const storeId =
+      requirePositiveInt(
+        req.params.storeId,
+        'storeId'
+      );
+
+    const existingStore =
+      await StoreDAL.findById(
+        storeId,
+        companyId
+      );
+
+    if (!existingStore) {
+      return sendStoreNotFound(res);
+    }
+
+    const data =
+      prepareStoreData(req.body);
+
+    /*
+     * Compatibilite avec les anciens formulaires
+     * de modification du statut.
+     */
+
+    const body = req.body || {};
+
+    if (
+      Object.prototype.hasOwnProperty.call(
+        body,
+        'btEnabled'
+      )
+    ) {
+      const value = body.btEnabled;
+
+      if (
+        value !== true &&
+        value !== false &&
+        value !== 1 &&
+        value !== 0
+      ) {
+        throw createError(
+          'Le statut de la boutique est invalide.',
+          400
+        );
+      }
+
+      data.btEnabled =
+        value === true ||
+        value === 1
+          ? 1
+          : 0;
+    }
+
+    if (Object.keys(data).length === 0) {
+      throw createError(
+        'Aucune donnée valide à modifier.',
+        400
+      );
+    }
+
+    const store =
+      await StoreDAL.update(
+        storeId,
+        data,
+        companyId
+      );
+
+    if (!store) {
+      return sendStoreNotFound(res);
+    }
+
+    return res.json({
+      success: true,
+      data: store
+    });
+  }
+);
+
+// =====================================================
+// 6. MODIFIER LE STATUT D'UNE BOUTIQUE
+// =====================================================
+
+async function changeStoreStatus(
+  req,
+  res,
+  isActive
+) {
+  requireAllowedRole(
+    req,
+    'ADMIN'
+  );
+
+  const {
+    companyId
+  } = getCompanyContext(req);
+
+  const storeId =
+    requirePositiveInt(
+      req.params.storeId,
+      'storeId'
+    );
+
+  const existingStore =
+    await StoreDAL.findById(
+      storeId,
+      companyId
+    );
+
+  if (!existingStore) {
+    return sendStoreNotFound(res);
+  }
+
+  const store =
+    await StoreDAL.update(
+      storeId,
+      {
+        btEnabled: isActive ? 1 : 0
+      },
+      companyId
+    );
+
+  if (!store) {
+    return sendStoreNotFound(res);
+  }
+
+  return res.json({
+    success: true,
+
+    message: isActive
+      ? 'Boutique réactivée avec succès.'
+      : 'Boutique désactivée avec succès. Toutes ses données sont conservées.',
+
+    data: store
+  });
+}
+
+// =====================================================
+// 7. DESACTIVER UNE BOUTIQUE
+// =====================================================
+
+exports.deactivate = asyncHandler(
+  async (req, res) => {
+
+    return changeStoreStatus(
+      req,
+      res,
+      false
+    );
+  }
+);
+
+// =====================================================
+// 8. REACTIVER UNE BOUTIQUE
+// =====================================================
+
+exports.activate = asyncHandler(
+  async (req, res) => {
+
+    return changeStoreStatus(
+      req,
+      res,
+      true
+    );
+  }
+);
+
+// =====================================================
+// 9. COMPATIBILITE ANCIENNE ROUTE DELETE
+//
+// AUCUNE SUPPRESSION PHYSIQUE.
+// =====================================================
+
+exports.remove = asyncHandler(
+  async (req, res) => {
+
+    return changeStoreStatus(
+      req,
+      res,
+      false
+    );
+  }
+);
+
+// =====================================================
+// 10. LISTER LES UTILISATEURS D'UNE BOUTIQUE
+// =====================================================
+
+exports.listUsers = asyncHandler(
+  async (req, res) => {
+
+    requireAllowedRole(
+      req,
+      'ADMIN',
+      'MANAGER'
+    );
+
+    const {
+      userId,
+      storeId
+    } = await verifyStoreAccess(
+      req,
+      req.params.storeId
+    );
+
+    /*
+     * Filtre facultatif :
+     * null  : tous les comptes.
+     * true  : comptes actifs.
+     * false : comptes desactives.
+     */
+
+    let btIsActive = null;
+
+    const filter =
+      req.query?.btIsActive;
+
+    if (filter !== undefined) {
+
+      if (
+        filter === 'true' ||
+        filter === '1'
+      ) {
+        btIsActive = true;
+
+      } else if (
+        filter === 'false' ||
+        filter === '0'
+      ) {
+        btIsActive = false;
+
+      } else {
+        throw createError(
+          'Le filtre btIsActive est invalide.',
+          400
+        );
+      }
+    }
+
+    const users =
+      await UserStoreDAL.listUsers(
+        storeId,
+        userId,
+        btIsActive
+      );
+
+    return res.json({
+      success: true,
+      data: users
+    });
+  }
+);
+
+// =====================================================
+// 11. AFFECTER UN UTILISATEUR A UNE BOUTIQUE
+// =====================================================
+
+exports.assignUser = asyncHandler(
+  async (req, res) => {
+
+    requireAllowedRole(
+      req,
+      'ADMIN',
+      'MANAGER'
+    );
+
+    const {
+      userId: assignedByUserId,
+      storeId
+    } = await verifyStoreAccess(
+      req,
+      req.params.storeId
+    );
+
+    const userId =
+      requirePositiveInt(
+        req.body?.userId,
+        'userId'
+      );
+
+    if (userId === assignedByUserId) {
+      throw createError(
+        'Vous ne pouvez pas modifier votre propre affectation.',
+        403
+      );
+    }
+
+    /*
+     * Le roleCode fourni par le frontend
+     * n'est pas utilise.
+     *
+     * SQL Server determine le role reel
+     * de l'utilisateur a affecter.
+     */
+
+    const data =
+      await UserStoreDAL.assign({
+        storeId,
+        userId,
+        assignedByUserId
+      });
+
+    const isNewAssignment =
+      data.btNouvelleAffectation === true ||
+      data.btNouvelleAffectation === 1;
+
+    return res.status(
+      isNewAssignment ? 201 : 200
+    ).json({
+      success: true,
+      message:
+        data.vcMessage ||
+        'Affectation effectuée avec succès.',
+      data
+    });
+  }
+);
+/**
+ * @file storeDAL.js
+ * @description Gestion des boutiques - GestionsBoutiquesV3.
+ *
+ * ACCES EXCLUSIF VIA PROCEDURES STOCKEES.
+ *
+ * Regles :
+ * - Isolation stricte par entreprise.
+ * - Creation reservee a l'ADMIN.
+ * - Nombre de boutiques illimite.
+ * - Conservation des boutiques desactivees.
+ * - Aucune suppression physique.
+ * - Aucun SQL inline.
+ *
+ * @module DAL/Store
+ */
+
+const { sql, poolPromise } = require("../config/db");
+
+class StoreDAL {
+  /* ========================================================
+       1. GESTION DES ERREURS
+       ======================================================== */
+
+  static _createError(message, statusCode = 400) {
+    const error = new Error(message);
+
+    error.status = statusCode;
+    error.statusCode = statusCode;
+
+    return error;
+  }
+
+  static _mapSqlError(err) {
+    if (!err) {
+      return err;
+    }
+
+    const errorNumber = Number(err.number ?? err.originalError?.info?.number);
+
+    const errorGroups = {
+      // Parametres invalides
+      400: [
+        51500, 51501, 51502, 51503, 51504, 51511,
+
+        51520, 51521,
+
+        51530, 51531, 51532,
+
+        51540, 51541, 51542, 51543, 51544,
+
+        51560, 51561, 51562, 51563,
+      ],
+
+      // Authentification invalide
+      401: [51505, 51522, 51533, 51545, 51564],
+
+      // Acces interdit
+      403: [
+        51506, 51508, 51510,
+
+        51523, 51525,
+
+        51534, 51536,
+
+        51546, 51548, 51550,
+
+        51565, 51567, 51569,
+      ],
+
+      // Ressource introuvable
+      404: [51538, 51551, 51570],
+
+      // Conflits metier
+      409: [
+        51507, 51509, 51512, 51513, 51514,
+
+        51524, 51526,
+
+        51535, 51537,
+
+        51547, 51549,
+
+        51566, 51568, 51571, 51572, 51573,
+      ],
+    };
+
+    for (const [statusCode, numbers] of Object.entries(errorGroups)) {
+      if (numbers.includes(errorNumber)) {
+        const cleanError = this._createError(err.message, Number(statusCode));
+
+        cleanError.sqlNumber = errorNumber;
+
+        return cleanError;
+      }
+    }
+
+    // Violation d'une contrainte unique SQL Server
+    if ([2601, 2627].includes(errorNumber)) {
+      const cleanError = this._createError(
+        "Ce code boutique existe deja.",
+        409,
+      );
+
+      cleanError.sqlNumber = errorNumber;
+
+      return cleanError;
+    }
+
+    // Deadlock SQL Server
+    if (errorNumber === 1205) {
+      const cleanError = this._createError(
+        "Une operation concurrente est en cours. Veuillez reessayer.",
+        409,
+      );
+
+      cleanError.sqlNumber = errorNumber;
+
+      return cleanError;
+    }
+
+    return err;
+  }
+
+  /* ========================================================
+       2. VALIDATION DES IDENTIFIANTS
+       ======================================================== */
+
+  static _requirePositiveInt(value, fieldName) {
+    let parsedValue;
+
+    if (typeof value === "number") {
+      parsedValue = value;
+    } else if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+      parsedValue = Number(value.trim());
+    } else {
+      throw this._createError(`${fieldName} doit etre un entier positif.`, 400);
+    }
+
+    if (
+      !Number.isInteger(parsedValue) ||
+      parsedValue <= 0 ||
+      parsedValue > 2147483647
+    ) {
+      throw this._createError(
+        `${fieldName} doit etre un entier positif valide.`,
+        400,
+      );
+    }
+
+    return parsedValue;
+  }
+
+  /* ========================================================
+       3. VALIDATION DES BOOLEENS
+       ======================================================== */
+
+  static _parseBoolean(value, fieldName, allowNull = false) {
+    if (value === null || value === undefined) {
+      if (allowNull) {
+        return null;
+      }
+
+      throw this._createError(`${fieldName} est obligatoire.`, 400);
+    }
+
+    if (value === true || value === 1 || value === "1" || value === "true") {
+      return true;
+    }
+
+    if (value === false || value === 0 || value === "0" || value === "false") {
+      return false;
+    }
+
+    throw this._createError(`${fieldName} doit etre un booleen valide.`, 400);
+  }
+
+  /* ========================================================
+       4. VALIDATION DES CHAINES
+       ======================================================== */
+
+  static _validateText(value, fieldName, maxLength, required = false) {
+    if (value === null || value === undefined) {
+      if (required) {
+        throw this._createError(`${fieldName} est obligatoire.`, 400);
+      }
+
+      return null;
+    }
+
+    if (typeof value !== "string") {
+      throw this._createError(
+        `${fieldName} doit etre une chaine de caracteres.`,
+        400,
+      );
+    }
+
+    const normalizedValue = value.trim();
+
+    if (required && normalizedValue.length === 0) {
+      throw this._createError(`${fieldName} ne peut pas etre vide.`, 400);
+    }
+
+    if (normalizedValue.length > maxLength) {
+      throw this._createError(
+        `${fieldName} ne doit pas depasser ${maxLength} caracteres.`,
+        400,
+      );
+    }
+
+    return normalizedValue;
+  }
+
+  /* ========================================================
+       5. VALIDATION DES OBJETS
+       ======================================================== */
+
+  static _requireObject(data) {
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      throw this._createError(
+        "Les donnees de la boutique sont invalides.",
+        400,
+      );
+    }
+  }
+
+  static _validateAllowedFields(data, allowedFields) {
+    const unknownFields = Object.keys(data).filter(
+      (field) => !allowedFields.includes(field),
+    );
+
+    if (unknownFields.length > 0) {
+      throw this._createError(
+        `Champs non autorises : ${unknownFields.join(", ")}.`,
+        400,
+      );
+    }
+  }
+
+  /* ========================================================
+       6. MAPPING DES TYPES DE BOUTIQUES
+
+       Ancien backend :
+       STORE / SECONDARY
+
+       SQL Server V3 :
+       MAGASIN_PRINCIPAL / SECONDAIRE
+       ======================================================== */
+
+  static _normalizeStoreType(value) {
+    const code = this._validateText(
+      value,
+      "storeTypeCode",
+      35,
+      true,
+    ).toUpperCase();
+
+    const mappings = {
+      STORE: "MAGASIN_PRINCIPAL",
+
+      MAGASIN_PRINCIPAL: "MAGASIN_PRINCIPAL",
+
+      CENTRALE: "MAGASIN_PRINCIPAL",
+
+      PRINCIPALE: "MAGASIN_PRINCIPAL",
+
+      SECONDARY: "SECONDAIRE",
+
+      SECONDAIRE: "SECONDAIRE",
+    };
+
+    if (!Object.prototype.hasOwnProperty.call(mappings, code)) {
+      throw this._createError("Type de boutique invalide.", 400);
+    }
+
+    return mappings[code];
+  }
+
+  static _mapStoreTypeToLegacy(code) {
+    switch (code) {
+      case "MAGASIN_PRINCIPAL":
+        return "STORE";
+
+      case "SECONDAIRE":
+        return "SECONDARY";
+
+      default:
+        return code;
+    }
+  }
+
+  /* ========================================================
+       7. MAPPING DES RESULTATS SQL
+
+       Conserve le format historique du backend.
+       ======================================================== */
+
+  static _mapStore(row) {
+    if (!row) {
+      return null;
+    }
+
+    return {
+      storeId: row.boutiqueId,
+
+      companyId: row.entrepriseId,
+
+      storeTypeId: row.typeBoutiqueId,
+
+      storeTypeCode: this._mapStoreTypeToLegacy(row.vcCodeTypeBoutique),
+
+      // Code canonique de SQL Server V3
+      vcCodeTypeBoutique: row.vcCodeTypeBoutique,
+
+      vcStoreType: row.vcTypeBoutique,
+
+      vcStoreCode: row.vcCodeBoutique,
+
+      vcStoreName: row.vcNomBoutique,
+
+      vcAddress: row.vcAdresse,
+
+      createdByUserId: row.userId,
+
+      btEnabled: row.btActif,
+
+      dtCreatedAt: row.dtCreation,
+
+      dtLastUpdated: row.dtLastUpdate,
+    };
+  }
+
+  static _requireResult(row, message) {
+    if (!row) {
+      throw this._createError(message, 500);
+    }
+
+    return row;
+  }
+
+  /* ========================================================
+       8. EXECUTION DES PROCEDURES STOCKEES
+
+       Aucun request.query().
+       Aucun SQL inline.
+       ======================================================== */
+
+  static async _execute(procedureName, parameters = []) {
+    try {
+      const pool = await poolPromise;
+
+      const request = pool.request();
+
+      for (const parameter of parameters) {
+        request.input(parameter.name, parameter.type, parameter.value);
+      }
+
+      return await request.execute(procedureName);
+    } catch (err) {
+      throw this._mapSqlError(err);
+    }
+  }
+
+  /* ========================================================
+       9. CREATION D'UNE BOUTIQUE
+
+       Procedure : uspCreerBoutique
+
+       @param {Object} data
+       @param {number} requestedByUserId
+       @returns {Promise<Object>}
+       ======================================================== */
+
+  static async create(data, requestedByUserId) {
+    this._requireObject(data);
+
+    this._validateAllowedFields(data, [
+      "companyId",
+      "storeTypeCode",
+      "vcStoreCode",
+      "vcStoreName",
+      "vcAddress",
+      "createdByUserId",
+    ]);
+
+    const demandeurId = this._requirePositiveInt(
+      requestedByUserId,
+      "requestedByUserId",
+    );
+
+    const companyId = this._requirePositiveInt(data.companyId, "companyId");
+
+    /*
+     * createdByUserId est conserve pour compatibilite.
+     * Il ne doit jamais remplacer l'identite authentifiee.
+     */
+
+    if (data.createdByUserId !== undefined) {
+      const createdByUserId = this._requirePositiveInt(
+        data.createdByUserId,
+        "createdByUserId",
+      );
+
+      if (createdByUserId !== demandeurId) {
+        throw this._createError("Identite du createur non autorisee.", 403);
+      }
+    }
+
+    const storeTypeCode = this._normalizeStoreType(
+      data.storeTypeCode === undefined ? "STORE" : data.storeTypeCode,
+    );
+
+    const vcStoreCode = this._validateText(
+      data.vcStoreCode,
+      "vcStoreCode",
+      20,
+      true,
+    ).toUpperCase();
+
+    const vcStoreName = this._validateText(
+      data.vcStoreName,
+      "vcStoreName",
+      60,
+      true,
+    );
+
+    const vcAddress = this._validateText(data.vcAddress, "vcAddress", 150);
+
+    const result = await this._execute("dbo.uspCreerBoutique", [
+      {
+        name: "demandeurId",
+        type: sql.Int,
+        value: demandeurId,
+      },
+      {
+        name: "entrepriseId",
+        type: sql.Int,
+        value: companyId,
+      },
+      {
+        name: "vcCodeBoutique",
+        type: sql.VarChar(20),
+        value: vcStoreCode,
+      },
+      {
+        name: "vcNomBoutique",
+        type: sql.VarChar(60),
+        value: vcStoreName,
+      },
+      {
+        name: "vcAdresse",
+        type: sql.VarChar(150),
+        value: vcAddress,
+      },
+      {
+        name: "vcCodeTypeBoutique",
+        type: sql.VarChar(35),
+        value: storeTypeCode,
+      },
+    ]);
+
+    const row = this._requireResult(
+      result.recordset?.[0],
+      "La creation de la boutique n a retourne aucun resultat.",
+    );
+
+    return this._mapStore(row);
+  }
+
+  /* ========================================================
+       10. LISTE DES BOUTIQUES D'UNE ENTREPRISE
+
+       Procedure : uspListerBoutiquesEntreprise
+
+       onlyActive = false : toutes les boutiques
+       onlyActive = true  : boutiques actives
+
+       Conserve le comportement historique.
+       ======================================================== */
+
+  static async getByCompanyId(
+    companyId,
+    onlyActive = false,
+    requestedByUserId,
+  ) {
+    const activeOnly = this._parseBoolean(onlyActive, "onlyActive");
+
+    return this.listByStatus(
+      companyId,
+      activeOnly ? true : null,
+      requestedByUserId,
+    );
+  }
+
+  /* ========================================================
+       11. LISTE PAR STATUT
+
+       btEnabled = null  : toutes
+       btEnabled = true  : actives
+       btEnabled = false : desactivees
+       ======================================================== */
+
+  static async listByStatus(companyId, btEnabled = null, requestedByUserId) {
+    const demandeurId = this._requirePositiveInt(
+      requestedByUserId,
+      "requestedByUserId",
+    );
+
+    const entrepriseId = this._requirePositiveInt(companyId, "companyId");
+
+    const btActif = this._parseBoolean(btEnabled, "btEnabled", true);
+
+    const result = await this._execute("dbo.uspListerBoutiquesEntreprise", [
+      {
+        name: "demandeurId",
+        type: sql.Int,
+        value: demandeurId,
+      },
+      {
+        name: "entrepriseId",
+        type: sql.Int,
+        value: entrepriseId,
+      },
+      {
+        name: "btActif",
+        type: sql.Bit,
+        value: btActif,
+      },
+    ]);
+
+    return (result.recordset || []).map((row) => this._mapStore(row));
+  }
+
+  /* ========================================================
+       12. LISTE GENERALE
+
+       Methode conservee pour compatibilite.
+
+       companyId obligatoire.
+       Aucune liste inter-entreprise.
+       ======================================================== */
+
+  static async listAll(companyId, onlyActive = false, requestedByUserId) {
+    return this.getByCompanyId(companyId, onlyActive, requestedByUserId);
+  }
+
+  /* ========================================================
+       13. CONSULTATION D'UNE BOUTIQUE
+
+       Procedure : uspObtenirBoutiqueParId
+       ======================================================== */
+
+  static async findById(storeId, companyId, requestedByUserId) {
+    const demandeurId = this._requirePositiveInt(
+      requestedByUserId,
+      "requestedByUserId",
+    );
+
+    const entrepriseId = this._requirePositiveInt(companyId, "companyId");
+
+    const boutiqueId = this._requirePositiveInt(storeId, "storeId");
+
+    const result = await this._execute("dbo.uspObtenirBoutiqueParId", [
+      {
+        name: "demandeurId",
+        type: sql.Int,
+        value: demandeurId,
+      },
+      {
+        name: "entrepriseId",
+        type: sql.Int,
+        value: entrepriseId,
+      },
+      {
+        name: "boutiqueId",
+        type: sql.Int,
+        value: boutiqueId,
+      },
+    ]);
+
+    const row = this._requireResult(
+      result.recordset?.[0],
+      "La consultation n a retourne aucun resultat.",
+    );
+
+    return this._mapStore(row);
+  }
+
+  /* ========================================================
+       14. MODIFICATION D'UNE BOUTIQUE
+
+       Procedure : uspModifierBoutique
+
+       Champs autorises :
+       - vcStoreName
+       - vcAddress
+
+       Le statut est gere separement.
+       ======================================================== */
+
+  static async update(storeId, data, companyId, requestedByUserId) {
+    this._requireObject(data);
+
+    this._validateAllowedFields(data, ["vcStoreName", "vcAddress"]);
+
+    const demandeurId = this._requirePositiveInt(
+      requestedByUserId,
+      "requestedByUserId",
+    );
+
+    const entrepriseId = this._requirePositiveInt(companyId, "companyId");
+
+    const boutiqueId = this._requirePositiveInt(storeId, "storeId");
+
+    let vcStoreName = null;
+
+    let vcAddress = null;
+
+    if (data.vcStoreName !== undefined && data.vcStoreName !== null) {
+      vcStoreName = this._validateText(
+        data.vcStoreName,
+        "vcStoreName",
+        60,
+        true,
+      );
+    }
+
+    if (data.vcAddress !== undefined && data.vcAddress !== null) {
+      vcAddress = this._validateText(data.vcAddress, "vcAddress", 150);
+    }
+
+    if (vcStoreName === null && vcAddress === null) {
+      throw this._createError("Aucune modification valide demandee.", 400);
+    }
+
+    const result = await this._execute("dbo.uspModifierBoutique", [
+      {
+        name: "demandeurId",
+        type: sql.Int,
+        value: demandeurId,
+      },
+      {
+        name: "entrepriseId",
+        type: sql.Int,
+        value: entrepriseId,
+      },
+      {
+        name: "boutiqueId",
+        type: sql.Int,
+        value: boutiqueId,
+      },
+      {
+        name: "vcNomBoutique",
+        type: sql.VarChar(60),
+        value: vcStoreName,
+      },
+      {
+        name: "vcAdresse",
+        type: sql.VarChar(150),
+        value: vcAddress,
+      },
+    ]);
+
+    const row = this._requireResult(
+      result.recordset?.[0],
+      "La modification n a retourne aucun resultat.",
+    );
+
+    return this._mapStore(row);
+  }
+
+  /* ========================================================
+       15. MODIFICATION DU STATUT
+
+       Procedure : uspModifierStatutBoutique
+
+       Aucune suppression physique.
+       ======================================================== */
+
+  static async setActive(storeId, btEnabled, companyId, requestedByUserId) {
+    const demandeurId = this._requirePositiveInt(
+      requestedByUserId,
+      "requestedByUserId",
+    );
+
+    const entrepriseId = this._requirePositiveInt(companyId, "companyId");
+
+    const boutiqueId = this._requirePositiveInt(storeId, "storeId");
+
+    const btActif = this._parseBoolean(btEnabled, "btEnabled");
+
+    const result = await this._execute("dbo.uspModifierStatutBoutique", [
+      {
+        name: "demandeurId",
+        type: sql.Int,
+        value: demandeurId,
+      },
+      {
+        name: "entrepriseId",
+        type: sql.Int,
+        value: entrepriseId,
+      },
+      {
+        name: "boutiqueId",
+        type: sql.Int,
+        value: boutiqueId,
+      },
+      {
+        name: "btActif",
+        type: sql.Bit,
+        value: btActif,
+      },
+    ]);
+
+    const row = this._requireResult(
+      result.recordset?.[0],
+      "La modification du statut n a retourne aucun resultat.",
+    );
+
+    if (!row.btSucces) {
+      throw this._createError("La modification du statut a echoue.", 500);
+    }
+
+    return {
+      storeId: row.boutiqueId,
+
+      companyId: row.entrepriseId,
+
+      previousStatus: row.btAncienStatut,
+
+      btEnabled: row.btActif,
+
+      btModified: row.btModification,
+
+      success: Boolean(row.btSucces),
+
+      message: row.vcMessage,
+    };
+  }
+
+  /* ========================================================
+       16. DESACTIVATION
+       ======================================================== */
+
+  static async deactivate(storeId, companyId, requestedByUserId) {
+    return this.setActive(storeId, false, companyId, requestedByUserId);
+  }
+
+  /* ========================================================
+       17. REACTIVATION
+       ======================================================== */
+
+  static async activate(storeId, companyId, requestedByUserId) {
+    return this.setActive(storeId, true, companyId, requestedByUserId);
+  }
+}
+
+module.exports = StoreDAL;

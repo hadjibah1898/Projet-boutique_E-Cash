@@ -40,4 +40,12 @@ Thumbs.db
 
 
 # Ignorer le dossier gestionStock_base
-/gestionStock_base/
+/gestionStock_base/  
+node_modules/
+.env
+.env.*
+!.env.example
+*.log
+*.zip
+*.bak
+*.backup
