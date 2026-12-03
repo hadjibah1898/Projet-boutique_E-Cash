@@ -11,7 +11,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import logo from '../assets/logo.png';
 
-const SupplyModal = ({ show, onHide, onSuccess }) => {
+const SupplyModal = ({ show, onHide, onSuccess, storeId }) => {
     const [fournisseurs, setFournisseurs] = useState([]);
     const [articles, setArticles] = useState([]); 
     const [supplierProducts, setSupplierProducts] = useState([]); 
@@ -59,11 +59,11 @@ const SupplyModal = ({ show, onHide, onSuccess }) => {
         try {
             const [fournisseursRes, articlesRes] = await Promise.all([
                 fournisseurAPI.getAll(),
-                articleAPI.getAll()
+                articleAPI.getAll({ storeId, limit: 0 })
             ]);
             setFournisseurs(Array.isArray(fournisseursRes) ? fournisseursRes : (fournisseursRes.data && Array.isArray(fournisseursRes.data) ? fournisseursRes.data : []));
             const articlesList = Array.isArray(articlesRes) ? articlesRes : (articlesRes.data && Array.isArray(articlesRes.data) ? articlesRes.data : []);
-            setArticles(articlesList);
+            setArticles(articlesList.filter(a => String(a.boutiqueId ?? a.boutique?._id ?? a.boutique) === String(storeId)));
         } catch (err) {
             setError("Erreur lors du chargement des données.");
         }
@@ -306,7 +306,8 @@ const SupplyModal = ({ show, onHide, onSuccess }) => {
         setError('');
         try {
             // On récupère l'ID du dépôt principal depuis le localStorage, sinon on force à 10
-            const depotPrincipalId = Number(localStorage.getItem('storeId')) || 10;
+            const depotPrincipalId = Number(storeId);
+            if (!Number.isSafeInteger(depotPrincipalId) || depotPrincipalId <= 0) throw new Error('Dépôt principal non renseigné.');
 
             const payload = {
                 ...supplyData,
@@ -327,7 +328,7 @@ const SupplyModal = ({ show, onHide, onSuccess }) => {
             }
         } catch (err) {
             console.error("Erreur approvisionnement:", err);
-            setError(err.response?.data?.message || "Erreur lors de l'approvisionnement.");
+            setError(err.response?.data?.message || err.message || "Erreur lors de l'approvisionnement.");
         } finally {
             setSubmitLoading(false);
         }
@@ -364,7 +365,7 @@ const SupplyModal = ({ show, onHide, onSuccess }) => {
                     <Modal.Body>
                         {error && <Alert variant="danger">{error}</Alert>}
 
-                        <Card className="border-0 bg-light rounded-4 mb-4 shadow-sm">
+                        <Card className="border-0 bg-body-tertiary rounded-4 mb-4 shadow-sm">
                             <Card.Body>
                                 <Row className="g-3">
                                     <Col md={4}>
@@ -415,7 +416,7 @@ const SupplyModal = ({ show, onHide, onSuccess }) => {
                                     accept="image/*" 
                                     capture="environment" 
                                     onChange={handleGlobalJustificatifChange} 
-                                    className="bg-light rounded-pill shadow-sm"
+                                    className="bg-body-tertiary rounded-pill shadow-sm"
                                 />
                                 {supplyData.imageJustificatif && (
                                     <div className="mt-2 text-center">
@@ -427,7 +428,7 @@ const SupplyModal = ({ show, onHide, onSuccess }) => {
                         )}
 
                         {supplyData.fournisseurId && (
-                            <div className="p-3 bg-light rounded mb-3">
+                            <div className="p-3 bg-body-tertiary rounded mb-3">
                                 <Row className="g-3">
                                     <Col md={12} lg={5}>
                                         <Form.Label>Article</Form.Label>

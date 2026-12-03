@@ -1,167 +1,125 @@
 // src/components/Auth.js
 import React, { useState } from 'react';
-import { Container, Row, Col, Card, Form, Button, Alert, Spinner, Modal } from 'react-bootstrap';
+import { Container, Row, Col, Card, Form, Button, Alert, Spinner, Modal, InputGroup } from 'react-bootstrap';
 import { Link, useLocation } from 'react-router-dom';
 import { authAPI } from '../services/api';
-import './Auth.css';
 
 const Auth = ({ onLogin }) => {
-  const [formData, setFormData] = useState({ email: '', password: '' });
   const location = useLocation();
+  const [formData, setFormData] = useState({ email: '', password: '' });
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
-
   const [showForgotModal, setShowForgotModal] = useState(false);
   const [forgotEmail, setForgotEmail] = useState('');
   const [forgotLoading, setForgotLoading] = useState(false);
   const [forgotMessage, setForgotMessage] = useState({ type: '', text: '' });
 
-  const handleChange = (e) => {
-    setFormData({ ...formData, [e.target.name]: e.target.value });
+  const handleChange = ({ target: { name, value } }) => {
+    setFormData(prev => ({ ...prev, [name]: value }));
   };
 
   const handleLogin = async (e) => {
     e.preventDefault();
+    if (loading) return;
     setError('');
     setLoading(true);
-
     try {
-      const response = await authAPI.login(formData.email, formData.password);
-      let payload = response;
-      if (response?.data?.data) payload = response.data.data;
-      else if (response?.data?.user) payload = response.data;
-
-      if (!payload || !payload.user) throw new Error("Utilisateur introuvable.");
-
-      const { token, user, stores, companies, mustChangePassword } = payload;
-      const userId = user.userId;
-      const role = user.roleCode || (companies && companies[0] && companies[0].roleCode) || (stores && stores[0] && stores[0].roleCode) || null;
-      
-      if (!role) throw new Error("Aucun rôle associé à ce compte.");
-      
+      const response = await authAPI.login(formData.email.trim(), formData.password);
+      const payload = response?.data?.data ?? response?.data ?? response;
+      const { token, user } = payload || {};
+      if (!token || !user?.userId) throw new Error('Réponse de connexion invalide.');
+      const role = user.roleCode === 'CAISSIER' ? 'CASHIER' : user.roleCode;
+      if (!['SUPER_ADMIN', 'ADMIN', 'MANAGER', 'CASHIER'].includes(role)) {
+        throw new Error('Rôle non autorisé.');
+      }
+      const storeId = role === 'SUPER_ADMIN' ? null : (user.storeId ?? null);
+      if (['MANAGER', 'CASHIER'].includes(role) && !storeId) {
+        throw new Error('Aucune boutique autorisée.');
+      }
       const nom = `${user.vcFirstName || ''} ${user.vcLastName || ''}`.trim();
-      const firstStoreId = stores && stores.length > 0 ? stores[0].storeId : null;
-
-      onLogin(token, userId, role, nom, firstStoreId, mustChangePassword, null);
+      await onLogin(token, user.userId, role, nom, storeId, false);
     } catch (err) {
-      setError(err.message || 'Erreur de connexion');
+      setError(err.response?.data?.message || err.message || 'Erreur de connexion.');
     } finally {
       setLoading(false);
     }
   };
 
+  const openForgot = () => {
+    setForgotEmail(formData.email.includes('@') ? formData.email.trim() : '');
+    setForgotMessage({ type: '', text: '' });
+    setShowForgotModal(true);
+  };
+  const closeForgot = () => {
+    if (!forgotLoading) setShowForgotModal(false);
+  };
   const handleForgotSubmit = async (e) => {
     e.preventDefault();
+    if (forgotLoading) return;
     setForgotLoading(true);
     setForgotMessage({ type: '', text: '' });
     try {
-      await authAPI.forgotPassword(forgotEmail);
-      setForgotMessage({ type: 'success', text: 'Email envoyé avec succès !' });
-      setTimeout(() => {
-        setShowForgotModal(false);
-        setForgotEmail('');
-        setForgotMessage({ type: '', text: '' });
-      }, 3000);
+      await authAPI.forgotPassword(forgotEmail.trim());
+      setForgotMessage({ type: 'success', text: 'Si un compte correspond à cette adresse, les instructions de réinitialisation pourront vous être envoyées.' });
     } catch (err) {
-      setForgotMessage({ type: 'danger', text: err.response?.data?.message || 'Erreur.' });
+      setForgotMessage({ type: 'danger', text: err.response?.data?.message || 'Impossible de traiter la demande.' });
     } finally {
       setForgotLoading(false);
     }
   };
 
   return (
-    <div className="auth-page d-flex align-items-center">
+    <div className="min-vh-100 bg-body-tertiary d-flex align-items-center py-4">
       <Container>
-        <Row className="justify-content-center w-100 mx-0">
-          {/* Correction ici : on garde une taille cohérente sur tous les grands écrans */}
-          <Col xs={12} sm={11} md={10} lg={9} xl={8}>
-            <Card className="auth-card shadow-lg border-0 overflow-hidden">
+        <Row className="justify-content-center">
+          <Col xs={12} sm={11} md={12} lg={10} xl={9} xxl={8}>
+            <Card className="border-0 rounded-4 shadow-lg overflow-hidden">
               <Row className="g-0">
-                {/* Panneau gauche */}
-                <Col md={5} lg={5} className="d-none d-md-flex auth-info-panel">
-                  <div className="p-4 p-lg-5 text-white w-100">
-                    <div className="d-flex align-items-center mb-4 auth-brand">
-                      <iconify-icon icon="solar:widget-5-bold-duotone" className="me-2 flex-shrink-0" style={{ fontSize: '32px' }}></iconify-icon>
-                      <h3 className="m-0 fw-bold fs-3">StockDash</h3>
-                    </div>
-                    <h4 className="fw-light mb-3 text-break fs-5">Gestion de stock simplifiée.</h4>
-                    <p className="opacity-75 small text-break mb-0">
-                      Connectez-vous pour accéder à votre tableau de bord.
-                    </p>
+                <Col md={5} className="d-none d-md-flex flex-column justify-content-center bg-primary bg-gradient text-white p-4 p-lg-5">
+                  <div className="d-flex align-items-center gap-2 mb-5">
+                    <iconify-icon icon="solar:widget-5-bold-duotone" class="fs-2" aria-hidden="true" />
+                    <span className="fs-3 fw-bold">StockDash</span>
                   </div>
+                  <h2 className="fw-bold mb-3">Gestion de stock simplifiée.</h2>
+                  <p className="opacity-75 mb-4">Pilotez votre établissement et retrouvez votre espace de gestion.</p>
+                  <div className="d-flex align-items-center gap-2 mb-3"><iconify-icon icon="solar:shield-check-bold" aria-hidden="true" /> Accès sécurisé</div>
+                  <div className="d-flex align-items-center gap-2"><iconify-icon icon="solar:shop-bold" aria-hidden="true" /> Gestion multi-boutiques</div>
                 </Col>
-
-                {/* Panneau droit */}
-                <Col xs={12} md={7} lg={7}>
-                  <Card.Body className="auth-card-body p-4 p-md-5">
-                    <div className="d-md-none text-center mb-4 auth-mobile-brand">
-                      <div className="auth-mobile-logo mx-auto mb-3">
-                        <iconify-icon icon="solar:widget-5-bold-duotone" style={{ fontSize: '28px', color: '#fff' }} />
-                      </div>
-                      <h4 className="fw-bold text-primary mb-1">StockDash</h4>
+                <Col xs={12} md={7}>
+                  <Card.Body className="p-4 p-lg-5">
+                    <div className="d-md-none d-flex align-items-center gap-2 text-primary mb-4">
+                      <iconify-icon icon="solar:widget-5-bold-duotone" class="fs-2" aria-hidden="true" />
+                      <span className="fs-3 fw-bold">StockDash</span>
                     </div>
-
-                    <div className="mb-4">
-                      <h3 className="fw-bold text-primary auth-title">Connexion</h3>
-                      <p className="text-muted auth-subtitle mb-0">Accédez à votre espace de gestion.</p>
-                    </div>
-
-                    {location.state?.message && <Alert variant="success" className="mb-4">{location.state.message}</Alert>}
-                    {error && <Alert variant="danger" className="mt-4">{error}</Alert>}
-
-                    <Form onSubmit={handleLogin} className="mt-4">
-                      <Form.Group className="mb-3 input-group-icon">
-                        <iconify-icon icon="solar:letter-linear" className="form-icon" />
-                        <Form.Control type="email" name="email" value={formData.email} onChange={handleChange} placeholder="Adresse e-mail" autoComplete="email" required />
+                    <h1 className="h3 fw-bold mb-2">Connexion</h1>
+                    <p className="text-body-secondary mb-4">Accédez à votre espace de gestion.</p>
+                    {location.state?.message && <Alert variant="success">{location.state.message}</Alert>}
+                    {error && <Alert variant="danger">{error}</Alert>}
+                    <Form onSubmit={handleLogin}>
+                      <Form.Group className="mb-3" controlId="loginIdentifier">
+                        <Form.Label className="fw-semibold small">Email ou téléphone</Form.Label>
+                        <InputGroup>
+                          <InputGroup.Text className="bg-body-tertiary"><iconify-icon icon="solar:user-linear" aria-hidden="true" /></InputGroup.Text>
+                          <Form.Control className="py-3" type="text" name="email" value={formData.email} onChange={handleChange} placeholder="Email ou numéro de téléphone" autoComplete="username" required disabled={loading} />
+                        </InputGroup>
                       </Form.Group>
-
-                      <Form.Group className="mb-3 input-group-icon position-relative">
-                        <iconify-icon icon="solar:lock-password-linear" className="form-icon" />
-                        <Form.Control
-                          type={showPassword ? 'text' : 'password'}
-                          name="password"
-                          value={formData.password}
-                          onChange={handleChange}
-                          placeholder="Mot de passe"
-                          autoComplete="current-password"
-                          required
-                          className="has-trailing-icon"
-                        />
-                        <span
-                          className="password-toggle"
-                          role="button"
-                          tabIndex={0}
-                          onClick={() => setShowPassword(!showPassword)}
-                        >
-                          <iconify-icon icon={showPassword ? 'solar:eye-bold' : 'solar:eye-closed-bold'} style={{ fontSize: '1.2rem' }} />
-                        </span>
+                      <Form.Group className="mb-3" controlId="loginPassword">
+                        <Form.Label className="fw-semibold small">Mot de passe</Form.Label>
+                        <InputGroup>
+                          <InputGroup.Text className="bg-body-tertiary"><iconify-icon icon="solar:lock-password-linear" aria-hidden="true" /></InputGroup.Text>
+                          <Form.Control className="py-3" type={showPassword ? 'text' : 'password'} name="password" value={formData.password} onChange={handleChange} autoComplete="current-password" placeholder="Mot de passe" required disabled={loading} />
+                          <Button type="button" variant="outline-secondary" aria-label={showPassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'} aria-pressed={showPassword} onClick={() => setShowPassword(prev => !prev)}><iconify-icon icon={showPassword ? 'solar:eye-bold' : 'solar:eye-closed-bold'} aria-hidden="true" /></Button>
+                        </InputGroup>
                       </Form.Group>
-
-                      <div className="d-flex flex-wrap justify-content-between align-items-center mb-4 gap-2 auth-options">
-                        <Form.Check type="checkbox" label="Se souvenir de moi" id="remember-me" className="small text-muted" />
-                        <button
-                          type="button"
-                          className="small text-decoration-none text-primary fw-bold bg-transparent border-0 p-0"
-                          onClick={() => { setForgotEmail(formData.email); setShowForgotModal(true); }}
-                        >
-                          Mot de passe oublié ?
-                        </button>
-                      </div>
-
-                      <div className="d-grid">
-                        <Button variant="primary" type="submit" disabled={loading} className="py-2 fw-bold shadow-sm auth-submit-btn">
-                          {loading ? <Spinner as="span" animation="border" size="sm" role="status" aria-hidden="true" /> : 'Se connecter'}
-                        </Button>
-                      </div>
-                    </Form>
-
-                    <div className="text-center mt-4">
-                      <p className="mb-2 text-muted">Pas encore de compte ?</p>
-                      <Button as={Link} to="/register" variant="outline-primary" className="w-100 py-2 fw-bold">
-                        S'inscrire
+                      <div className="text-end mb-4"><Button type="button" variant="link" className="p-0 small text-decoration-none" onClick={openForgot} disabled={loading}>Mot de passe oublié ?</Button></div>
+                      <Button type="submit" variant="primary" className="w-100 py-3 fw-semibold rounded-3 shadow-sm" disabled={loading}>
+                        {loading ? <><Spinner animation="border" size="sm" className="me-2" aria-hidden="true" />Connexion en cours...</> : 'Se connecter'}
                       </Button>
-                    </div>
+                    </Form>
+                    <hr className="my-4" />
+                    <p className="text-center text-body-secondary small">Pas encore de compte ?</p>
+                    <Button as={Link} to="/register" variant="outline-primary" className="w-100 py-2 fw-semibold rounded-3">Créer un compte</Button>
                   </Card.Body>
                 </Col>
               </Row>
@@ -169,27 +127,17 @@ const Auth = ({ onLogin }) => {
           </Col>
         </Row>
       </Container>
-
-      <Modal show={showForgotModal} onHide={() => setShowForgotModal(false)} centered dialogClassName="forgot-modal">
-        <Modal.Header closeButton>
-          <Modal.Title className="fs-5">Réinitialisation du mot de passe</Modal.Title>
-        </Modal.Header>
+      <Modal show={showForgotModal} onHide={closeForgot} centered backdrop={forgotLoading ? 'static' : true} keyboard={!forgotLoading}>
+        <Modal.Header closeButton={!forgotLoading}><Modal.Title className="h5">Réinitialisation du mot de passe</Modal.Title></Modal.Header>
         <Form onSubmit={handleForgotSubmit}>
           <Modal.Body>
-            <p className="text-muted small">Entrez votre adresse email.</p>
+            <p className="text-body-secondary small">Saisissez l'adresse email associée à votre compte.</p>
             {forgotMessage.text && <Alert variant={forgotMessage.type}>{forgotMessage.text}</Alert>}
-            <Form.Group className="mb-3">
-              <Form.Label>Adresse Email</Form.Label>
-              <Form.Control type="email" required value={forgotEmail} onChange={(e) => setForgotEmail(e.target.value)} />
-            </Form.Group>
+            <Form.Group controlId="forgotEmail"><Form.Label>Adresse email</Form.Label><Form.Control type="email" autoComplete="email" required value={forgotEmail} disabled={forgotLoading} onChange={e => setForgotEmail(e.target.value)} /></Form.Group>
           </Modal.Body>
-          <Modal.Footer className="flex-column flex-sm-row gap-2">
-            <Button variant="secondary" onClick={() => setShowForgotModal(false)} className="w-100 w-sm-auto order-2 order-sm-1">
-              Annuler
-            </Button>
-            <Button variant="primary" type="submit" disabled={forgotLoading} className="w-100 w-sm-auto order-1 order-sm-2">
-              {forgotLoading ? <Spinner size="sm" animation="border" /> : 'Envoyer'}
-            </Button>
+          <Modal.Footer>
+            <Button type="button" variant="outline-secondary" onClick={closeForgot} disabled={forgotLoading}>Fermer</Button>
+            <Button type="submit" variant="primary" disabled={forgotLoading || forgotMessage.type === 'success'}>{forgotLoading ? <><Spinner size="sm" animation="border" className="me-2" />Envoi...</> : 'Envoyer'}</Button>
           </Modal.Footer>
         </Form>
       </Modal>

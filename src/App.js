@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, Outlet, useNavigate } from 'react-router-dom';
-import { Modal, Form, Button, Alert, Spinner, InputGroup, Toast, ToastContainer as BSToastContainer } from 'react-bootstrap';
+import { Alert, Spinner, Toast, ToastContainer as BSToastContainer } from 'react-bootstrap';
 import { NotificationProvider, useNotifications } from './NotificationContext';
 import Sidebar from './components/common/Sidebar';
 import Header from './components/common/Header';
@@ -10,7 +10,6 @@ import Register from './components/Register';
 import Dashboard from './components/Dashboard';
 import { authAPI } from './services/api';
 import GerantDashboard from './components/GerantDashboard';
-import ShopsView from './components/ShopsView';
 import ArticlesView from './components/ArticlesView';
 import VentesView from './components/VentesView';
 import SuppliersView from './components/SuppliersView';
@@ -43,6 +42,35 @@ import OnboardingSuccess from './components/OnboardingSuccess';
 import OnboardingTour from './components/OnboardingTour';
 import SuperAdminDashboard from './components/SuperAdminDashboard';
 import AdminRegistrationValidation from './components/AdminRegistrationValidation';
+import MultiEntreprisesView from './components/MultiEntreprisesView';
+import ShopsView from './components/ShopsView';
+
+const roles = ['SUPER_ADMIN', 'ADMIN', 'MANAGER', 'CASHIER'];
+const normalizeRole = value => value === 'CAISSIER' ? 'CASHIER' : value;
+const sessionKeys = ['token', 'userId', 'userRole', 'roleCode', 'userName', 'companyId', 'storeId', 'boutiqueId', 'permissions', 'capabilities'];
+const clearSession = () => sessionKeys.forEach(key => localStorage.removeItem(key));
+const redirectPath = role => ({ SUPER_ADMIN: '/admin', ADMIN: '/admin', MANAGER: '/gerant', CASHIER: '/caissier' }[role] || '/login');
+
+function readContext(response, preferredStore) {
+  const c = response?.data?.data ?? response?.data ?? response;
+  const p = c?.profile ?? c?.user;
+  if (!p?.userId || p.btIsActive === false || !Array.isArray(c.companies) || !Array.isArray(c.stores)) throw new Error('Contexte utilisateur invalide.');
+  const global = c.capabilities?.isSuperAdmin === true && c.estEditeur === true && c.globalRole?.globalRoleCode === 'SUPER_ADMIN';
+  const assignment = c.companies[0];
+  const role = global ? 'SUPER_ADMIN' : normalizeRole(assignment?.roleCode);
+  if (!roles.includes(role) || (!global && (role === 'SUPER_ADMIN' || c.companies.length !== 1 || !assignment?.companyId))) throw new Error('Habilitations invalides.');
+  const companyId = global ? null : assignment.companyId;
+  const stores = global ? [] : c.stores.filter(s => String(s.companyId) === String(companyId));
+  const ids = [...new Set(stores.map(s => String(s.storeId)))];
+  if (['MANAGER','CASHIER'].includes(role) && (ids.length !== 1 || !stores[0]?.storeId)) throw new Error('Affectation boutique invalide.');
+  const storeId = global ? null : role === 'ADMIN' ? (stores.find(s => String(s.storeId) === String(preferredStore))?.storeId ?? null) : stores[0].storeId;
+  return { userId: p.userId, name: `${p.vcFirstName || ''} ${p.vcLastName || ''}`.trim(), role, companyId, storeId, permissions: c.permissions ?? [], capabilities: c.capabilities ?? {} };
+}
+function saveContext(c) {
+  sessionKeys.filter(k => k !== 'token').forEach(k => localStorage.removeItem(k));
+  const values = { userId: c.userId, userName: c.name, userRole: c.role, roleCode: c.role, companyId: c.companyId, storeId: c.storeId, boutiqueId: c.storeId, permissions: JSON.stringify(c.permissions), capabilities: JSON.stringify(c.capabilities) };
+  Object.entries(values).forEach(([key,value]) => { if (value != null) localStorage.setItem(key, String(value)); });
+}
 
 function MainLayout({ userName, userRole, handleLogout, theme, toggleTheme, isSidebarOpen, toggleSidebar }) {
   return (
@@ -91,23 +119,13 @@ const NotificationToasts = () => {
 };
 
 function App() {
-  const [userRole, setUserRole] = useState(localStorage.getItem('token') ? localStorage.getItem('userRole') : null);
-  const [userName, setUserName] = useState(localStorage.getItem('userName'));
-  const [businessType, setBusinessType] = useState(localStorage.getItem('businessType') || null);
-  const [mustChangePassword, setMustChangePassword] = useState(localStorage.getItem('mustChangePassword') === 'true');
+  const [session, setSession] = useState(null);
+  const [checking, setChecking] = useState(true);
+  const [sessionError, setSessionError] = useState('');
+  const userRole = session?.role ?? null;
+  const userName = session?.name ?? '';
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const [theme, setTheme] = useState(() => {
-    const storedTheme = localStorage.getItem('theme');
-    return storedTheme || (localStorage.getItem('businessType') === 'Bar' ? 'dark' : 'light');
-  });
-
-  const [pwdData, setPwdData] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
-  const [pwdError, setPwdError] = useState('');
-  const [pwdSuccess, setPwdSuccess] = useState('');
-  const [pwdLoading, setPwdLoading] = useState(false);
-  const [showCurrentPwd, setShowCurrentPwd] = useState(false);
-  const [showNewPwd, setShowNewPwd] = useState(false);
-  const [showConfirmPwd, setShowConfirmPwd] = useState(false);
+  const [theme, setTheme] = useState(() => localStorage.getItem('theme') === 'dark' ? 'dark' : 'light');
   const [isApiLoading, setIsApiLoading] = useState(false);
 
   useEffect(() => {
@@ -118,71 +136,34 @@ function App() {
     document.body.classList.toggle('sidebar-open', isSidebarOpen);
   }, [isSidebarOpen]);
 
-  const toggleTheme = () => {
-    setTheme((prevTheme) => (prevTheme === 'light' ? 'dark' : 'light'));
-  };
-
-  const handleLogin = (newToken, id, role, name, boutique, mustChange, businessType) => {
-    localStorage.setItem('token', newToken);
-    localStorage.setItem('userRole', role);
-    localStorage.setItem('userId', id);
-    localStorage.setItem('userName', name);
-    if (boutique) {
-      localStorage.setItem('boutiqueId', typeof boutique === 'object' ? boutique._id : boutique);
-    }
-    if (businessType) localStorage.setItem('businessType', businessType);
-    localStorage.setItem('mustChangePassword', mustChange ? 'true' : 'false');
-
-    setUserRole(role);
-    setUserName(name);
-    setBusinessType(businessType);
-    setMustChangePassword(mustChange);
-
-    if (businessType === 'Bar') setTheme('dark');
-  };
-
-  const toggleSidebar = () => {
-    setIsSidebarOpen(!isSidebarOpen);
-  };
-
-  const handleLogout = () => {
-    localStorage.removeItem('token');
-    localStorage.removeItem('userRole');
-    localStorage.removeItem('userName');
-    localStorage.removeItem('userId');
-    localStorage.removeItem('boutiqueId');
-    localStorage.removeItem('businessType');
-    setBusinessType(null);
-    localStorage.removeItem('mustChangePassword');
-    window.location.href = '/login';
-  };
-
-  const handlePasswordChange = async (e) => {
-    e.preventDefault();
-    if (pwdData.newPassword !== pwdData.confirmPassword) {
-      return setPwdError("Les nouveaux mots de passe ne correspondent pas.");
-    }
-    setPwdLoading(true);
-    setPwdError('');
+  useEffect(() => { localStorage.setItem('theme', theme); document.documentElement.setAttribute('data-bs-theme', theme); }, [theme]);
+  useEffect(() => {
+    let active = true;
+    const token = localStorage.getItem('token');
+    if (!token) { clearSession(); setChecking(false); return; }
+    authAPI.getCurrentUser().then(response => {
+      if (!active || localStorage.getItem('token') !== token) return;
+      const c = readContext(response, localStorage.getItem('storeId'));
+      saveContext(c); setSession(c);
+    }).catch(err => {
+      if (!active || localStorage.getItem('token') !== token) return;
+      clearSession(); setSession(null); setSessionError(err.response?.data?.message || 'Session non vérifiée. Veuillez vous reconnecter.');
+    }).finally(() => { if (active) setChecking(false); });
+    return () => { active = false; };
+  }, []);
+  const handleLogin = async (token, id, role, name, boutique) => {
+    if (!token) throw new Error('Jeton manquant.');
+    clearSession(); localStorage.setItem('token', token);
     try {
-      await authAPI.changePassword({
-        currentPassword: pwdData.currentPassword,
-        newPassword: pwdData.newPassword
-      });
-      localStorage.removeItem('mustChangePassword');
-      setPwdSuccess("Mot de passe changé avec succès ! Vous pouvez maintenant utiliser l'application.");
-
-      setTimeout(() => {
-        setMustChangePassword(false);
-        setPwdSuccess('');
-        setPwdData({ currentPassword: '', newPassword: '', confirmPassword: '' });
-      }, 2500);
-    } catch (err) {
-      setPwdError(err.response?.data?.message || "Erreur lors du changement de mot de passe.");
-    } finally {
-      setPwdLoading(false);
-    }
+      const c = readContext(await authAPI.getCurrentUser(), boutique);
+      if (String(c.userId) !== String(id) || c.role !== normalizeRole(role)) throw new Error('Contexte de connexion incohérent.');
+      saveContext(c); setSessionError(''); setSession(c);
+    } catch (err) { clearSession(); setSession(null); throw err; }
   };
+  const handleLogout = () => { clearSession(); setSession(null); setIsSidebarOpen(false); window.location.replace('/login'); };
+  const toggleTheme = () => setTheme(t => t === 'light' ? 'dark' : 'light');
+  const toggleSidebar = () => setIsSidebarOpen(v => !v);
+  const adminOnly = element => userRole === 'ADMIN' ? element : <Navigate to="/admin" replace />;
 
   const getRedirectPath = (role) => {
     const r = (role || '').toUpperCase();
@@ -192,10 +173,13 @@ function App() {
     return "/login"; 
   };
 
+  if (checking) return <div className="vh-100 d-flex align-items-center justify-content-center"><Spinner animation="border" variant="primary" role="status" /><span className="visually-hidden">Vérification de la session</span></div>;
+
   return (
     <NotificationProvider>
       {isApiLoading && <div className="top-loading-bar"></div>}
-      <div id="main-wrapper" data-bs-theme={theme} className={businessType === 'Bar' ? 'bar-account-theme' : ''}>
+      <div id="main-wrapper" data-bs-theme={theme} >
+        {sessionError && !userRole && <Alert variant="warning" dismissible onClose={() => setSessionError('')}>{sessionError}</Alert>}
         <Routes>
           <Route path="/login" element={!userRole ? <Auth onLogin={handleLogin} /> : <Navigate to={getRedirectPath(userRole)} />} />
           <Route path="/register" element={!userRole ? <Register /> : <Navigate to={getRedirectPath(userRole)} />} />
@@ -203,43 +187,35 @@ function App() {
 
           <Route path="/admin" element={
             <ProtectedRoute userRole={userRole} requiredRole={['ADMIN', 'SUPER_ADMIN']}>
-              {!mustChangePassword ? (
-                <MainLayout userName={userName} userRole={userRole} handleLogout={handleLogout} theme={theme} toggleTheme={toggleTheme} isSidebarOpen={isSidebarOpen} toggleSidebar={toggleSidebar} />
-              ) : (
-                <div className="vh-100 d-flex align-items-center justify-content-center bg-light"><Spinner animation="border" variant="primary" /></div>
-              )}
+              <MainLayout userName={userName} userRole={userRole} handleLogout={handleLogout} theme={theme} toggleTheme={toggleTheme} isSidebarOpen={isSidebarOpen} toggleSidebar={toggleSidebar} />
             </ProtectedRoute>
           } >
             <Route index element={userRole === 'SUPER_ADMIN' ? <SuperAdminDashboard /> : <Dashboard />} />
-            <Route path="users" element={<UsersView />} />
-            <Route path="managers" element={<ManagersView />} />
-            <Route path="shops" element={<ShopsView />} />
-            <Route path="articles" element={<ArticlesView userRole="Admin" />} />
-            <Route path="etat-stock" element={<StockStatusView />} />
-            <Route path="centrale" element={<CentraleStockView />} />
-            <Route path="ventes" element={<VentesView userRole="Admin" />} />
-            <Route path="fournisseurs" element={<SuppliersView />} />
-            <Route path="mouvements" element={<StockMovementsView />} />
-            <Route path="clients" element={<ClientsView />} />
-            <Route path="notifications" element={<NotificationsHistoryView />} />
+            <Route path="managers" element={adminOnly(<ManagersView />)} />
+            <Route path="shops" element={userRole === 'SUPER_ADMIN' ? <MultiEntreprisesView /> : adminOnly(<ShopsView />)} />
+            <Route path="articles" element={adminOnly(<ArticlesView userRole={userRole} boutiqueId={session?.storeId} />)} />
+            <Route path="etat-stock" element={adminOnly(<StockStatusView />)} />
+            <Route path="centrale" element={adminOnly(<CentraleStockView />)} />
+            <Route path="ventes" element={adminOnly(<VentesView userRole="Admin" />)} />
+            <Route path="fournisseurs" element={adminOnly(<SuppliersView />)} />
+            <Route path="mouvements" element={adminOnly(<StockMovementsView />)} />
+            <Route path="clients" element={adminOnly(<ClientsView />)} />
+            <Route path="notifications" element={adminOnly(<NotificationsHistoryView />)} />
             {/* ✅ LA ROUTE QUI UTILISE LE COMPOSANT */}
-            <Route path="caisse" element={<AdminCaisseView />} />
-            <Route path="creances" element={<DebtManagementView />} />
-            <Route path="audit" element={<AuditLogView />} />
+            <Route path="caisse" element={adminOnly(<AdminCaisseView />)} />
+            <Route path="creances" element={adminOnly(<DebtManagementView />)} />
+            <Route path="audit" element={adminOnly(<AuditLogView />)} />
             <Route path="registrations/pending" element={userRole === 'SUPER_ADMIN' ? <AdminRegistrationValidation /> : <Navigate to="/admin" replace />} />
+            <Route path="users" element={userRole === 'SUPER_ADMIN' ? <UsersView userRole="SUPER_ADMIN" /> : userRole === 'ADMIN' ? <UsersView userRole="ADMIN" /> : <Navigate to="/admin" replace />} />
           </Route>
 
           <Route path="/gerant" element={
             <ProtectedRoute userRole={userRole} requiredRole={['MANAGER']}>
-              {!mustChangePassword ? (
-                <MainLayout userName={userName} userRole={userRole} handleLogout={handleLogout} theme={theme} toggleTheme={toggleTheme} isSidebarOpen={isSidebarOpen} toggleSidebar={toggleSidebar} />
-              ) : (
-                <div className="vh-100 d-flex align-items-center justify-content-center bg-light"><Spinner animation="border" variant="primary" /></div>
-              )}
+              <MainLayout userName={userName} userRole={userRole} handleLogout={handleLogout} theme={theme} toggleTheme={toggleTheme} isSidebarOpen={isSidebarOpen} toggleSidebar={toggleSidebar} />
             </ProtectedRoute>
           } >
             <Route index element={<GerantDashboard />} />
-            <Route path="articles" element={<ArticlesView userRole="Gérant" />} />
+            <Route path="articles" element={<ArticlesView userRole={userRole} boutiqueId={session?.storeId} />} />
             <Route path="ventes" element={<VentesView userRole="Gérant" initialTab="sale" key="sale" />} />
             <Route path="historique" element={<VentesView userRole="Gérant" initialTab="history" key="history" />} />
             <Route path="clients" element={<ClientsView userRole="Gérant" />} />
@@ -253,11 +229,7 @@ function App() {
 
           <Route path="/caissier" element={
             <ProtectedRoute userRole={userRole} requiredRole={['CASHIER']}>
-              {!mustChangePassword ? (
-                <MainLayout userName={userName} userRole={userRole} handleLogout={handleLogout} theme={theme} toggleTheme={toggleTheme} isSidebarOpen={isSidebarOpen} toggleSidebar={toggleSidebar} />
-              ) : (
-                <div className="vh-100 d-flex align-items-center justify-content-center bg-light"><Spinner animation="border" variant="primary" /></div>
-              )}
+              <MainLayout userName={userName} userRole={userRole} handleLogout={handleLogout} theme={theme} toggleTheme={toggleTheme} isSidebarOpen={isSidebarOpen} toggleSidebar={toggleSidebar} />
             </ProtectedRoute>
           } >
             <Route index element={<CaissierDashboard />} />
@@ -282,74 +254,6 @@ function App() {
         <ToastContainer position="top-right" autoClose={5000} hideProgressBar={false} newestOnTop={true} closeOnClick rtl={false} pauseOnFocusLoss draggable pauseOnHover theme="colored" />
       </div>
 
-      <Modal show={!!userRole && mustChangePassword} backdrop="static" keyboard={false} centered>
-        <Modal.Header>
-          <Modal.Title className="text-danger">🔒 Changement de mot de passe requis</Modal.Title>
-        </Modal.Header>
-        <Form onSubmit={handlePasswordChange}>
-          <Modal.Body>
-            {pwdSuccess ? (
-              <Alert variant="success" className="text-center">
-                <iconify-icon icon="solar:check-circle-bold" style={{ fontSize: '48px' }} className="mb-2"></iconify-icon>
-                <h5 className="fw-bold">Succès !</h5>
-                <p>{pwdSuccess}</p>
-              </Alert>
-            ) : (
-              <>
-                <Alert variant="warning">
-                  Pour votre sécurité, vous devez changer votre mot de passe par défaut avant de continuer.
-                </Alert>
-                {pwdError && <Alert variant="danger">{pwdError}</Alert>}
-
-                <Form.Group className="mb-3">
-                  <Form.Label>Mot de passe actuel</Form.Label>
-                  <InputGroup>
-                    <Form.Control type={showCurrentPwd ? "text" : "password"} required
-                      value={pwdData.currentPassword}
-                      onChange={(e) => setPwdData({ ...pwdData, currentPassword: e.target.value })}
-                    />
-                    <Button variant="outline-secondary" onClick={() => setShowCurrentPwd(!showCurrentPwd)}>
-                      <iconify-icon icon={showCurrentPwd ? "solar:eye-bold" : "solar:eye-closed-bold"}></iconify-icon>
-                    </Button>
-                  </InputGroup>
-                </Form.Group>
-                <Form.Group className="mb-3">
-                  <Form.Label>Nouveau mot de passe</Form.Label>
-                  <InputGroup>
-                    <Form.Control type={showNewPwd ? "text" : "password"} required minLength="6"
-                      value={pwdData.newPassword}
-                      onChange={(e) => setPwdData({ ...pwdData, newPassword: e.target.value })}
-                    />
-                    <Button variant="outline-secondary" onClick={() => setShowNewPwd(!showNewPwd)}>
-                      <iconify-icon icon={showNewPwd ? "solar:eye-bold" : "solar:eye-closed-bold"}></iconify-icon>
-                    </Button>
-                  </InputGroup>
-                </Form.Group>
-                <Form.Group className="mb-3">
-                  <Form.Label>Confirmer le nouveau mot de passe</Form.Label>
-                  <InputGroup>
-                    <Form.Control type={showConfirmPwd ? "text" : "password"} required
-                      value={pwdData.confirmPassword}
-                      onChange={(e) => setPwdData({ ...pwdData, confirmPassword: e.target.value })}
-                    />
-                    <Button variant="outline-secondary" onClick={() => setShowConfirmPwd(!showConfirmPwd)}>
-                      <iconify-icon icon={showConfirmPwd ? "solar:eye-bold" : "solar:eye-closed-bold"}></iconify-icon>
-                    </Button>
-                  </InputGroup>
-                </Form.Group>
-              </>
-            )}
-          </Modal.Body>
-          {!pwdSuccess && (
-            <Modal.Footer>
-              <Button variant="secondary" onClick={handleLogout}>Se déconnecter</Button>
-              <Button variant="primary" type="submit" disabled={pwdLoading}>
-                {pwdLoading ? <Spinner size="sm" animation="border" /> : 'Changer le mot de passe'}
-              </Button>
-            </Modal.Footer>
-          )}
-        </Form>
-      </Modal>
     </NotificationProvider>
   );
 }

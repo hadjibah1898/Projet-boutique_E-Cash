@@ -1,0 +1,32 @@
+/* Scoped StockDash dashboard — no global Bootstrap overrides. */
+.sad-dashboard { --sad-surface: #fff; --sad-text: #212529; --sad-muted: #66717d; --sad-border: #edf0f3; --sad-soft: #f5f7f9; color: var(--sad-text); }
+.sad-dashboard .sad-hero { position: relative; overflow: hidden; isolation: isolate; border-radius: 22px; padding: 30px 28px; color: #fff; background: linear-gradient(115deg,#0d6efd 0%,#0845a5 100%); box-shadow: 0 10px 22px rgba(13,110,253,.18); }
+.sad-dashboard .sad-hero-content { position: relative; z-index: 1; }
+.sad-dashboard .sad-title { font-size: clamp(1.55rem, 2.6vw, 2.25rem); font-weight: 750; color: #fff; }
+.sad-dashboard .sad-subtitle { color: #d6e6ff; font-size: 1.05rem; margin-bottom: 24px; }
+.sad-dashboard .sad-hero-decoration { position: absolute; right: 4%; bottom: -18px; font-size: 205px; opacity: .17; pointer-events: none; }
+.sad-dashboard .sad-refresh { display: inline-flex; align-items: center; gap: 8px; color: #0d6efd; font-weight: 650; }
+.sad-dashboard .sad-hero-stats { display: flex; flex-wrap: wrap; gap: 16px; }
+.sad-dashboard .sad-hero-stat { min-width: 145px; padding: 12px 18px; border: 1px solid rgba(255,255,255,.3); border-radius: 10px; background: rgba(255,255,255,.17); display: flex; flex-direction: column; }
+.sad-dashboard .sad-hero-stat strong { font-size: 1.65rem; line-height: 1.3; }
+.sad-dashboard .sad-hero-stat span { color: #e1ecff; font-size: .94rem; }
+.sad-dashboard .sad-section-heading { display: flex; align-items: center; gap: 9px; background: var(--sad-soft); border-radius: 8px; padding: 12px 15px; font-weight: 700; }
+.sad-dashboard .sad-section-heading iconify-icon { color: #0d6efd; font-size: 20px; }
+.sad-dashboard .sad-role { font-size: .72rem; color: var(--sad-muted); letter-spacing: .04em; }
+.sad-dashboard .sad-metric, .sad-dashboard .sad-panel { background: var(--sad-surface); color: var(--sad-text); border: 1px solid var(--sad-border); border-radius: 12px; box-shadow: 0 3px 8px rgba(0,0,0,.06); }
+.sad-dashboard .sad-metric-icon { flex: 0 0 48px; height: 48px; border-radius: 50%; display: grid; place-items: center; font-size: 26px; }
+.sad-dashboard .sad-metric-content { min-width: 0; overflow-wrap: anywhere; }
+.sad-dashboard .sad-tone-primary { background: #cfe2ff; color: #0d6efd; }
+.sad-dashboard .sad-tone-success { background: #d1e7dd; color: #198754; }
+.sad-dashboard .sad-tone-secondary { background: #e9ecef; color: #6c757d; }
+.sad-dashboard .sad-tone-warning { background: #fff3cd; color: #997404; }
+.sad-dashboard .sad-muted { color: var(--sad-muted); }
+.sad-dashboard .sad-panel-header { background: var(--sad-surface); border-bottom: 1px solid var(--sad-border); }
+.sad-dashboard .sad-search { max-width: 300px; background: var(--sad-surface); color: var(--sad-text); border-color: var(--sad-border); }
+.sad-dashboard .sad-search::placeholder { color: var(--sad-muted); }
+.sad-dashboard .sad-table { --bs-table-bg: var(--sad-surface); --bs-table-color: var(--sad-text); --bs-table-border-color: var(--sad-border); --bs-table-hover-bg: var(--sad-soft); --bs-table-hover-color: var(--sad-text); color: var(--sad-text); }
+.sad-dashboard .sad-table th { background: var(--sad-soft); color: var(--sad-muted); font-size: .83rem; white-space: nowrap; }
+.sad-dashboard .sad-table td, .sad-dashboard .sad-table th { padding: 13px 16px; }
+.sad-dashboard .sad-status { border-radius: 20px; padding: 7px 11px; font-weight: 600; }
+[data-bs-theme="dark"] .sad-dashboard, .dark-mode .sad-dashboard, .dark-theme .sad-dashboard, .sad-dashboard[data-bs-theme="dark"] { --sad-surface: #20252d; --sad-text: #eef2f7; --sad-muted: #b4bfce; --sad-border: #343c48; --sad-soft: #292f39; }
+@media(max-width: 575.98px) { .sad-dashboard .sad-hero { padding: 22px 18px; border-radius: 16px; } .sad-dashboard .sad-hero-stat { flex: 1 1 125px; min-width: 0; } .sad-dashboard .sad-hero-decoration { font-size: 140px; } .sad-dashboard .sad-search { max-width: none; } }

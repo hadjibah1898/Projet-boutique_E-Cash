@@ -1,6 +1,6 @@
 // src/components/ShopsView.js
 
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Button,
   Form,
@@ -9,56 +9,12 @@ import {
   Spinner,
   Badge,
   Card,
-  OverlayTrigger,
-  Tooltip,
   Pagination
 } from 'react-bootstrap';
 
 import TableComponent from './common/Table';
-import { toast } from 'react-toastify';
 import ErrorBoundary from './common/ErrorBoundary';
-import { boutiqueAPI, articleAPI, userAPI } from '../services/api';
-import {
-  MapContainer,
-  TileLayer,
-  Marker,
-  Popup,
-  Polyline,
-  useMap,
-  Circle
-} from 'react-leaflet';
-
-import RestockModal from './RestockModal';
-import 'leaflet/dist/leaflet.css';
-import L from 'leaflet';
-
-const blueIcon = L.icon({
-  iconUrl: 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-blue.png',
-  shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/0.7.7/images/marker-shadow.png',
-  iconSize: [25, 41],
-  iconAnchor: [12, 41],
-  popupAnchor: [1, -34],
-  shadowSize: [41, 41]
-});
-
-const greenIcon = L.icon({
-  iconUrl: 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-green.png',
-  shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/0.7.7/images/marker-shadow.png',
-  iconSize: [25, 41],
-  iconAnchor: [12, 41],
-  popupAnchor: [1, -34],
-  shadowSize: [41, 41]
-});
-
-const RecenterMap = ({ center }) => {
-  const map = useMap();
-
-  useEffect(() => {
-    map.setView(center);
-  }, [center, map]);
-
-  return null;
-};
+import { boutiqueAPI } from '../services/api';
 
 // Vérifie correctement les différents formats du statut SQL/API.
 const isBoutiqueActive = (value) => {
@@ -80,67 +36,21 @@ const ShopsView = () => {
   const [editMode, setEditMode] = useState(false);
 
   const [currentBoutique, setCurrentBoutique] = useState({
-    _id: '',
-    code: '',
-    nom: '',
-    adresse: '',
-    ville: '',
-    active: true,
-    type: 'Secondaire',
-    vendeurs: [],
-    tipPercentage: 5,
-    tipsEnabled: true,
-    orangeMoneyQrCode: '',
-    orangeMoneyAccount: '',
-    mobicashQrCode: '',
-    mobicashAccount: '',
-    paycardQrCode: '',
-    paycardAccount: '',
-    latitude: 9.6412,
-    longitude: -13.5784
+    _id: '', code: '', nom: '', adresse: '', type: 'Secondaire'
   });
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState('');
 
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 5;
 
   const [searchTerm, setSearchTerm] = useState('');
-  const [allGerants, setAllGerants] = useState([]);
-
-  const [showTransferModal, setShowTransferModal] = useState(false);
-  const [transferData, setTransferData] = useState({
-    sourceId: '',
-    targetId: ''
-  });
-
-  const [transferMessage, setTransferMessage] = useState({
-    type: '',
-    text: ''
-  });
-
-  const [sourceArticles, setSourceArticles] = useState([]);
-  const [selectedArticles, setSelectedArticles] = useState([]);
-  const [transferQuantities, setTransferQuantities] = useState({});
-  const [loadingArticles, setLoadingArticles] = useState(false);
-  const [transferLoading, setTransferLoading] = useState(false);
-  const [transferSearchTerm, setTransferSearchTerm] = useState('');
-
   // Modale de changement de statut.
   const [showStatusModal, setShowStatusModal] = useState(false);
   const [boutiqueToToggle, setBoutiqueToToggle] = useState(null);
 
-  const [showRestockModal, setShowRestockModal] = useState(false);
-  const [centralShop, setCentralShop] = useState(null);
-
-  const [viewMode, setViewMode] = useState('list');
-  const [forcedCenter, setForcedCenter] = useState(null);
-  const [selectedBoutiqueId, setSelectedBoutiqueId] = useState(null);
-  const [radius, setRadius] = useState(500);
-
-  const markerRefs = useRef({});
-
   useEffect(() => {
     fetchBoutiques();
-    fetchGerants();
   }, []);
 
   // Récupération des boutiques.
@@ -148,15 +58,11 @@ const ShopsView = () => {
     try {
       setLoading(true);
 
-      const boutiques = await boutiqueAPI.getAll();
-
-      setBoutiques(boutiques);
-
-      const centrale = boutiques.find(
-        b => b.type === 'Centrale' || b.type === 'Bar'
-      );
-
-      setCentralShop(centrale);
+      const response = await boutiqueAPI.getAll();
+      const rows = [response, response?.data, response?.data?.data].find(Array.isArray);
+      if (!rows) throw new Error('Format de liste invalide.');
+      setBoutiques(rows);
+      setCurrentPage(prev => Math.min(prev, Math.max(1, Math.ceil(rows.length / itemsPerPage))));
     } catch (err) {
       setError(
         err.response?.data?.message || 'Erreur de chargement'
@@ -166,360 +72,62 @@ const ShopsView = () => {
     }
   };
 
-  // Récupération des gérants.
-  const fetchGerants = async () => {
-    try {
-      const res = await userAPI.getAll();
-
-      const users = Array.isArray(res.data)
-        ? res.data
-        : (res.data?.data || []);
-
-      const uniqueGerants = Array.from(
-        new Map(
-          users
-            .filter(
-              u => u.role === 'MANAGER' || u.role === 'Gérant'
-            )
-            .map(u => [u._id, u])
-        ).values()
-      );
-
-      setAllGerants(uniqueGerants);
-    } catch (err) {
-      console.error(
-        'Erreur lors de la récupération des gérants',
-        err
-      );
-    }
-  };
-
-  useEffect(() => {
-    if (
-      viewMode === 'map' &&
-      selectedBoutiqueId &&
-      markerRefs.current[selectedBoutiqueId]
-    ) {
-      setTimeout(() => {
-        markerRefs.current[selectedBoutiqueId]?.openPopup();
-      }, 100);
-    }
-  }, [selectedBoutiqueId, viewMode]);
-
-  // Chargement des articles de la boutique source.
-  useEffect(() => {
-    if (transferData.sourceId) {
-      setLoadingArticles(true);
-
-      articleAPI.getAll()
-        .then(res => {
-          const articlesData = Array.isArray(res.data)
-            ? res.data
-            : [];
-
-          const shopArticles = articlesData.filter(
-            a =>
-              (a.boutique?._id || a.boutique) ===
-              transferData.sourceId
-          );
-
-          setSourceArticles(shopArticles);
-          setSelectedArticles([]);
-          setTransferQuantities({});
-        })
-        .catch(err => console.error(err))
-        .finally(() => setLoadingArticles(false));
-    } else {
-      setSourceArticles([]);
-      setSelectedArticles([]);
-      setTransferQuantities({});
-    }
-  }, [transferData.sourceId]);
-
-  // Ouvrir la modale de création ou modification.
   const handleShowModal = (boutique = null) => {
-    if (boutique) {
-      let vendeursIds = [];
-
-      if (Array.isArray(boutique.vendeurs)) {
-        vendeursIds = boutique.vendeurs.map(
-          v => Number(typeof v === 'object' ? v._id : v)
-        );
-      } else if (boutique.vendeurs) {
-        vendeursIds = [
-          Number(
-            typeof boutique.vendeurs === 'object'
-              ? boutique.vendeurs._id
-              : boutique.vendeurs
-          )
-        ];
-      }
-
-      setCurrentBoutique({
-        ...boutique,
-        code: boutique.code || boutique.vcStoreCode || '',
-        vendeurs: vendeursIds,
-        ville: boutique.ville || '',
-        orangeMoneyQrCode: boutique.orangeMoneyQrCode || '',
-        orangeMoneyAccount: boutique.orangeMoneyAccount || '',
-        mobicashQrCode: boutique.mobicashQrCode || '',
-        mobicashAccount: boutique.mobicashAccount || '',
-        paycardQrCode: boutique.paycardQrCode || '',
-        paycardAccount: boutique.paycardAccount || ''
-      });
-
-      setEditMode(true);
-    } else {
-      setCurrentBoutique({
-        code: '',
-        nom: '',
-        adresse: '',
-        ville: '',
-        active: true,
-        type: 'Secondaire',
-        vendeurs: [],
-        tipPercentage: 5,
-        tipsEnabled: true,
-        orangeMoneyQrCode: '',
-        orangeMoneyAccount: '',
-        mobicashQrCode: '',
-        mobicashAccount: '',
-        paycardQrCode: '',
-        paycardAccount: '',
-        latitude: 9.6412,
-        longitude: -13.5784
-      });
-
-      setEditMode(false);
-    }
-
-    setShowModal(true);
-  };
-
-  const handleShowCreateCentralModal = () => {
+    setFormError('');
+    setEditMode(Boolean(boutique));
     setCurrentBoutique({
-      code: 'STORE-PRINCIPAL',
-      nom: 'Dépôt Principal',
-      adresse: 'Adresse du Dépôt Principal',
-      ville: '',
-      active: true,
-      type: 'Centrale',
-      vendeurs: [],
-      tipPercentage: 5,
-      tipsEnabled: true,
-      orangeMoneyQrCode: '',
-      orangeMoneyAccount: '',
-      mobicashQrCode: '',
-      mobicashAccount: '',
-      paycardQrCode: '',
-      paycardAccount: '',
-      latitude: 9.6412,
-      longitude: -13.5784
+      _id: boutique?._id ?? boutique?.storeId ?? '',
+      code: boutique?.code ?? boutique?.vcStoreCode ?? '',
+      nom: boutique?.nom ?? '',
+      adresse: boutique?.adresse ?? '',
+      type: boutique?.type ?? 'Secondaire'
     });
-
-    setEditMode(false);
     setShowModal(true);
   };
 
-  const handleCloseModal = () => setShowModal(false);
+  const handleCloseModal = () => {
+    if (!saving) setShowModal(false);
+  };
 
   const handleChange = (e) => {
-    const { name, value, type, checked } = e.target;
-
-    setCurrentBoutique({
-      ...currentBoutique,
-      [name]:
-        type === 'checkbox'
-          ? checked
-          : (
-              type === 'number'
-                ? (value === '' ? '' : parseFloat(value))
-                : value
-            )
-    });
+    const { name, value } = e.target;
+    setCurrentBoutique(prev => ({ ...prev, [name]: value }));
   };
 
-  const handleQrCodeChange = (e, field) => {
-    const file = e.target.files[0];
-
-    if (file) {
-      const reader = new FileReader();
-
-      reader.onload = (event) => {
-        setCurrentBoutique({
-          ...currentBoutique,
-          [field]: event.target.result
-        });
-      };
-
-      reader.readAsDataURL(file);
-    }
-  };
-
-  const isGerantTaken = (gerantId) => {
-    return boutiques.some(b =>
-      b._id !== currentBoutique._id &&
-      (
-        b.vendeurs?.some(
-          v => Number(v._id || v) === Number(gerantId)
-        )
-      )
-    );
-  };
-
-  const handleGerantToggle = (gerantId) => {
-    const idToToggle = Number(gerantId);
-
-    const currentVendeurs = Array.isArray(currentBoutique.vendeurs)
-      ? currentBoutique.vendeurs.map(Number)
-      : [];
-
-    if (currentVendeurs.includes(idToToggle)) {
-      setCurrentBoutique({
-        ...currentBoutique,
-        vendeurs: currentVendeurs.filter(
-          id => id !== idToToggle
-        )
-      });
-    } else {
-      setCurrentBoutique({
-        ...currentBoutique,
-        vendeurs: [...currentVendeurs, idToToggle]
-      });
-    }
-  };
-
-  // Création ou modification d'une boutique.
   const handleSubmit = async (e) => {
     e.preventDefault();
-
+    if (saving) return;
+    setFormError('');
     setError('');
     setSuccessMessage('');
-
+    const nom = currentBoutique.nom.trim();
+    const code = currentBoutique.code.trim().toUpperCase();
+    const adresse = currentBoutique.adresse.trim();
+    const type = currentBoutique.type;
+    if (!nom || nom.length > 60) return setFormError('Nom obligatoire (60 caractères maximum).');
+    if (adresse.length > 150) return setFormError('Adresse : 150 caractères maximum.');
+    if (!editMode) {
+      if (!code || code.length > 20) return setFormError('Code obligatoire (20 caractères maximum).');
+      if (!['Centrale', 'Secondaire'].includes(type)) return setFormError('Type de boutique invalide.');
+      if (type === 'Centrale' && boutiques.some(b => b.type === 'Centrale' && isBoutiqueActive(b.active))) {
+        return setFormError('Une boutique principale active existe déjà.');
+      }
+    }
+    setSaving(true);
     try {
-      if (
-        !currentBoutique.code ||
-        !currentBoutique.code.trim()
-      ) {
-        setError('Le code boutique est obligatoire.');
-        return;
-      }
-
-      const boutiquePayload = {
-        ...currentBoutique,
-        code: currentBoutique.code.trim().toUpperCase(),
-        vendeurs: (currentBoutique.vendeurs || []).filter(
-          id => id !== '' && !isNaN(id)
-        )
-      };
-
-      if (boutiquePayload.type === 'Centrale') {
-        const existingCentrale = boutiques.find(
-          b =>
-            b.type === 'Centrale' &&
-            b._id !== boutiquePayload._id
-        );
-
-        if (existingCentrale) {
-          setError(
-            "Vous ne pouvez avoir qu'un seul Dépôt Principal (Centrale)."
-          );
-          return;
-        }
-      }
-
-      const {
-        _id,
-        articleCount,
-        createdAt,
-        updatedAt,
-        __v,
-        ...cleanPayload
-      } = boutiquePayload;
-
       if (editMode) {
-        await boutiqueAPI.update(_id, cleanPayload);
-
-        setSuccessMessage(
-          'Boutique modifiée avec succès !'
-        );
+        await boutiqueAPI.update(currentBoutique._id, { nom, adresse });
       } else {
-        await boutiqueAPI.create(cleanPayload);
-
-        setSuccessMessage(
-          'Boutique créée avec succès !'
-        );
+        await boutiqueAPI.create({ nom, code, adresse, type });
       }
-
+      setShowModal(false);
+      setSuccessMessage(editMode ? 'Boutique modifiée avec succès !' : 'Boutique créée avec succès !');
       await fetchBoutiques();
-      handleCloseModal();
-
       setTimeout(() => setSuccessMessage(''), 3000);
     } catch (err) {
-      setError(
-        err.response?.data?.message ||
-        err.response?.data?.error ||
-        "Erreur d'enregistrement"
-      );
-    }
-  };
-
-  // Transfert de stock.
-  const handleTransfer = async (e) => {
-    e.preventDefault();
-
-    setTransferLoading(true);
-    setTransferMessage({ type: '', text: '' });
-
-    if (transferData.sourceId === transferData.targetId) {
-      setTransferLoading(false);
-
-      return setTransferMessage({
-        type: 'danger',
-        text: 'La boutique source et destination doivent être différentes.'
-      });
-    }
-
-    if (selectedArticles.length === 0) {
-      setTransferLoading(false);
-
-      return setTransferMessage({
-        type: 'warning',
-        text: 'Veuillez sélectionner au moins un article.'
-      });
-    }
-
-    const articlesPayload = selectedArticles.map(id => ({
-      articleId: id,
-      quantite:
-        transferQuantities[id] ||
-        sourceArticles.find(a => a._id === id)?.quantite ||
-        1
-    }));
-
-    try {
-      const res = await articleAPI.transferStock({
-        ...transferData,
-        articles: articlesPayload
-      });
-
-      setShowTransferModal(false);
-      setSuccessMessage(res.data.message);
-      setTransferData({
-        sourceId: '',
-        targetId: ''
-      });
-
-      setTimeout(() => setSuccessMessage(''), 3000);
-    } catch (err) {
-      setTransferMessage({
-        type: 'danger',
-        text:
-          err.response?.data?.message ||
-          'Erreur lors du transfert.'
-      });
+      setFormError(err.response?.data?.message || err.response?.data?.error || err.message || "Erreur d'enregistrement");
     } finally {
-      setTransferLoading(false);
+      setSaving(false);
     }
   };
 
@@ -581,15 +189,10 @@ const ShopsView = () => {
               icon={
                 boutique.type === 'Centrale'
                   ? 'solar:home-2-bold'
-                  : (
-                      boutique.type === 'Bar'
-                        ? 'solar:wine-glass-bold-duotone'
-                        : 'solar:shop-2-linear'
-                    )
+                  : 'solar:shop-2-linear'
               }
               className={`me-2 fs-5 ${
-                boutique.type === 'Centrale' ||
-                boutique.type === 'Bar'
+                boutique.type === 'Centrale'
                   ? 'text-primary'
                   : 'text-muted'
               }`}
@@ -597,8 +200,7 @@ const ShopsView = () => {
 
             <span
               className={
-                boutique.type === 'Centrale' ||
-                boutique.type === 'Bar'
+                boutique.type === 'Centrale'
                   ? 'fw-bold text-primary'
                   : ''
               }
@@ -666,8 +268,9 @@ const ShopsView = () => {
       key: 'vendeurs',
       label: 'Gérants Assignés',
 
-      render: (vendeurs) => {
-        const displayList = vendeurs || [];
+      render: (vendeurs, boutique) => {
+        if (boutique.vendeursDisponibles === false) return <span className="text-muted small">Indisponible</span>;
+        const displayList = Array.isArray(vendeurs) ? vendeurs : [];
 
         return (
           <div className="d-flex flex-wrap gap-1">
@@ -871,15 +474,17 @@ const ShopsView = () => {
 
           <Form onSubmit={handleSubmit}>
             <Modal.Body>
+              {formError && <Alert variant="danger">{formError}</Alert>}
 
               <Form.Group className="mb-3">
-                <Form.Label>Nom</Form.Label>
+                <Form.Label>Nom <span className="text-danger">*</span></Form.Label>
 
                 <Form.Control
                   type="text"
                   name="nom"
                   value={currentBoutique.nom}
                   onChange={handleChange}
+                  maxLength={60}
                   required
                 />
               </Form.Group>
@@ -896,6 +501,7 @@ const ShopsView = () => {
                   onChange={handleChange}
                   required
                   maxLength={20}
+                  readOnly={editMode}
                 />
               </Form.Group>
 
@@ -907,19 +513,7 @@ const ShopsView = () => {
                   name="adresse"
                   value={currentBoutique.adresse}
                   onChange={handleChange}
-                  required
-                />
-              </Form.Group>
-
-              <Form.Group className="mb-3">
-                <Form.Label>Ville</Form.Label>
-
-                <Form.Control
-                  type="text"
-                  name="ville"
-                  value={currentBoutique.ville}
-                  onChange={handleChange}
-                  required
+                  maxLength={150}
                 />
               </Form.Group>
 
@@ -929,6 +523,7 @@ const ShopsView = () => {
                 <Form.Select
                   name="type"
                   value={currentBoutique.type}
+                  disabled={editMode}
                   onChange={handleChange}
                   required
                 >
@@ -936,114 +531,10 @@ const ShopsView = () => {
                     Secondaire
                   </option>
 
-                  <option value="Bar">
-                    Bar
-                  </option>
-
                   <option value="Centrale">
                     Dépôt Principal
                   </option>
                 </Form.Select>
-              </Form.Group>
-
-              {/* GÉRANTS */}
-              <Form.Group className="mb-3">
-                <Form.Label className="fw-bold">
-                  Assigner des Gérants
-                </Form.Label>
-
-                <div
-                  className="border rounded p-2"
-                  style={{
-                    maxHeight: '150px',
-                    overflowY: 'auto'
-                  }}
-                >
-                  {allGerants.length > 0 ? (
-                    allGerants.map(gerant => {
-                      const gerantId = Number(gerant._id);
-                      const isTaken = isGerantTaken(gerantId);
-
-                      const isChecked =
-                        currentBoutique.vendeurs.includes(gerantId);
-
-                      return (
-                        <Form.Check
-                          key={gerantId}
-                          type="checkbox"
-                          id={`gerant-${gerantId}`}
-                          label={
-                            <span>
-                              {gerant.nom}
-
-                              {isTaken && (
-                                <small className="text-danger ms-1">
-                                  (Déjà assigné)
-                                </small>
-                              )}
-                            </span>
-                          }
-                          checked={isChecked}
-                          onChange={() =>
-                            handleGerantToggle(gerantId)
-                          }
-                          disabled={isTaken}
-                          className="mb-1"
-                        />
-                      );
-                    })
-                  ) : (
-                    <small className="text-muted italic">
-                      Aucun gérant disponible.
-                    </small>
-                  )}
-                </div>
-
-                <Form.Text className="text-muted">
-                  {currentBoutique.vendeurs.length} gérant(s) sélectionné(s)
-                </Form.Text>
-              </Form.Group>
-
-              {/* COORDONNÉES */}
-              <div className="row">
-                <div className="col-md-6">
-                  <Form.Group className="mb-3">
-                    <Form.Label>Latitude</Form.Label>
-
-                    <Form.Control
-                      type="number"
-                      step="any"
-                      name="latitude"
-                      value={currentBoutique.latitude}
-                      onChange={handleChange}
-                    />
-                  </Form.Group>
-                </div>
-
-                <div className="col-md-6">
-                  <Form.Group className="mb-3">
-                    <Form.Label>Longitude</Form.Label>
-
-                    <Form.Control
-                      type="number"
-                      step="any"
-                      name="longitude"
-                      value={currentBoutique.longitude}
-                      onChange={handleChange}
-                    />
-                  </Form.Group>
-                </div>
-              </div>
-
-              {/* STATUT */}
-              <Form.Group className="mb-3">
-                <Form.Check
-                  type="checkbox"
-                  name="active"
-                  label="Boutique active"
-                  checked={isBoutiqueActive(currentBoutique.active)}
-                  onChange={handleChange}
-                />
               </Form.Group>
 
             </Modal.Body>
@@ -1059,8 +550,9 @@ const ShopsView = () => {
               <Button
                 variant="primary"
                 type="submit"
+                disabled={saving}
               >
-                {editMode ? 'Modifier' : 'Créer'}
+                {saving ? <Spinner animation="border" size="sm" /> : (editMode ? 'Modifier' : 'Créer')}
               </Button>
             </Modal.Footer>
           </Form>

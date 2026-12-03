@@ -40,6 +40,8 @@ const api = axios.create({
   withCredentials: true
 });
 
+const isPublicAuth = (url = "") => /^\/?auth\/(login|register|forgot-password|reset-password)\/?$/.test(url.split("?")[0]);
+
 const clearAuthSession = () => {
   const items = [
     'token',
@@ -47,6 +49,9 @@ const clearAuthSession = () => {
     'userName',
     'userId',
     'boutiqueId',
+    'companyId',
+    'storeId',
+    'roleCode',
     'mustChangePassword'
   ];
 
@@ -58,7 +63,7 @@ api.interceptors.request.use(
   (config) => {
     const token = localStorage.getItem('token');
 
-    if (token) {
+    if (token && !isPublicAuth(config.url)) {
       config.headers.Authorization = `Bearer ${token}`;
     }
 
@@ -70,7 +75,7 @@ api.interceptors.request.use(
 api.interceptors.response.use(
   (response) => {
     if (response.data && response.data.success === true) {
-      return response.data.data;
+      return response.data.data ?? response.data;
     }
 
     return response;
@@ -79,7 +84,7 @@ api.interceptors.response.use(
     if (error.response && error.response.status === 401) {
       const path = window.location.pathname;
 
-      if (path !== '/login' && path !== '/register') {
+      if (!isPublicAuth(error.config?.url) && path !== '/login' && path !== '/register') {
         clearAuthSession();
       }
     } else {
@@ -95,11 +100,18 @@ api.interceptors.response.use(
   }
 );
 
+const extractList = (response) => {
+  const list = [response, response?.data, response?.data?.data].find(Array.isArray);
+  if (!list) throw new Error('Format de liste API invalide.');
+  return list;
+};
+
 const mapSqlRole = (code) => {
   const roles = {
     ADMIN: 'Admin',
     MANAGER: 'Gérant',
     CASHIER: 'Caissier',
+    CAISSIER: 'Caissier',
     SUPER_ADMIN: 'SuperAdmin'
   };
 
@@ -113,22 +125,28 @@ export const authAPI = {
       password
     });
 
-    const u = d?.user || {};
-
-    if (d?.stores?.[0]?.storeId) {
-      localStorage.setItem('storeId', d.stores[0].storeId);
+    if (!d?.token || !d?.user?.userId) throw new Error('Réponse de connexion invalide.');
+    const u = d.user;
+    const roleCode = u.roleCode === 'CAISSIER' ? 'CASHIER' : u.roleCode;
+    if (!['SUPER_ADMIN', 'ADMIN', 'MANAGER', 'CASHIER'].includes(roleCode)) {
+      throw new Error('Rôle de connexion invalide.');
     }
-
-    if (d?.companies?.[0]?.companyId) {
-      localStorage.setItem('companyId', d.companies[0].companyId);
+    const companyId = roleCode === 'SUPER_ADMIN' ? null : u.companyId;
+    const storeId = roleCode === 'SUPER_ADMIN' ? null : u.storeId;
+    if (roleCode !== 'SUPER_ADMIN' && !companyId) {
+      throw new Error('Contexte entreprise manquant.');
     }
-
-    const roleCode =
-      u.roleCode ||
-      d?.companies?.[0]?.roleCode ||
-      d?.stores?.[0]?.roleCode ||
-      d?.globalRole?.globalRoleCode ||
-      null;
+    if (['MANAGER', 'CASHIER'].includes(roleCode) && !storeId) {
+      throw new Error('Contexte boutique manquant.');
+    }
+    ['companyId', 'storeId', 'boutiqueId', 'roleCode', 'mustChangePassword']
+      .forEach(key => localStorage.removeItem(key));
+    if (companyId != null) localStorage.setItem('companyId', String(companyId));
+    if (storeId != null) {
+      localStorage.setItem('storeId', String(storeId));
+      localStorage.setItem('boutiqueId', String(storeId));
+    }
+    localStorage.setItem('roleCode', roleCode);
 
     return {
       data: {
@@ -137,12 +155,19 @@ export const authAPI = {
           userId: u.userId,
           vcLastName: u.vcLastName,
           vcFirstName: u.vcFirstName,
-          roleCode: roleCode,
+          roleCode,
+          companyId,
+          storeId,
+          roleId: u.roleId,
+          estEditeur: u.estEditeur === true,
           vcEmail: u.vcEmail,
           vcPhoneNumber: u.vcPhoneNumber
         },
         companies: d?.companies || [],
         stores: d?.stores || [],
+        globalRole: d.globalRole ?? null,
+        permissions: d.permissions ?? [],
+        capabilities: d.capabilities ?? {},
         mustChangePassword: d?.mustChangePassword === true
       }
     };
@@ -154,13 +179,12 @@ export const authAPI = {
   getUsers: async (params) => {
     const response = await api.get('auth/users', { params });
 
-    const list = Array.isArray(response)
-      ? response
-      : (response?.data || []);
+    const list = extractList(response);
 
     return list.map(u => ({
       ...u,
-      role: u.role ? mapSqlRole(u.role) : u.role
+      roleCode: (u.roleCode || u.role) === 'CAISSIER' ? 'CASHIER' : (u.roleCode || u.role),
+      role: mapSqlRole(u.roleCode || u.role)
     }));
   },
 
@@ -168,38 +192,36 @@ export const authAPI = {
   createManager: (data) => api.post('auth/create-manager', data),
   createCashier: (data) => api.post('auth/create-cashier', data),
   updateManager: (id, data) => api.put(`auth/users/${id}`, data),
-  deleteManager: (id) => api.delete(`auth/users/${id}`),
-  restoreManager: (id) => api.put(`auth/users/${id}/restore`),
-  forceDeleteManager: (id) => api.delete(`auth/users/${id}/force`),
-  changePassword: ({ newPassword }) => api.put('users/me', { password: newPassword }),
+  deleteManager: (id) => api.put(`users/${id}/active`, { btIsActive: false }),
+  restoreManager: (id) => api.put(`users/${id}/active`, { btIsActive: true }),
+  forceDeleteManager: () => Promise.reject(new Error('La suppression définitive est interdite.')),
+  changePassword: ({ currentPassword, oldPassword, newPassword, confirmPassword } = {}) =>
+    api.put('users/me', { currentPassword: currentPassword ?? oldPassword, newPassword, confirmPassword }),
   validateUser: (id) => api.put(`auth/users/${id}/validate`),
   rejectUser: (id) => api.put(`auth/users/${id}/reject`),
 
   getPendingAdminRegistrations: async () => {
     const response = await api.get('auth/admin-registrations/pending');
 
-    if (Array.isArray(response)) return response;
-    if (Array.isArray(response?.data)) return response.data;
-    if (Array.isArray(response?.data?.data)) return response.data.data;
-
-    return [];
+    return extractList(response);
   },
 
   processAdminRegistration: (
     id,
     { isApproved, vcRejectionReason, rejectionReason } = {}
   ) => {
-    const reason = rejectionReason ?? vcRejectionReason ?? null;
-
+    const reason = String(rejectionReason ?? vcRejectionReason ?? '').trim();
+    if (typeof isApproved !== 'boolean') return Promise.reject(new Error('Décision invalide.'));
+    if (!isApproved && (!reason || reason.length > 250)) return Promise.reject(new Error('Motif obligatoire (250 caractères maximum).'));
     return api.put(`auth/admin-registrations/${id}/process`, {
-      isApproved: !!isApproved,
-      rejectionReason: reason,
-      vcRejectionReason: reason
+      isApproved,
+      ...(!isApproved ? { rejectionReason: reason } : {})
     });
   },
 
+  resetPassword: (data) => api.post('auth/reset-password', data),
   forgotPassword: (email) => api.post('auth/forgot-password', { email }),
-  updateProfile: (data) => api.put('auth/profile', data),
+  updateProfile: (data) => api.put('users/me', data),
 
   getNotifications: async () => {
     const response = await api.get('auth/notifications');
@@ -224,9 +246,42 @@ export const authAPI = {
 /**
  * API DES BOUTIQUES
  *
- * La désactivation et la réactivation utilisent PUT.
+ * La désactivation et la réactivation utilisent PATCH.
  * Aucune suppression physique n'est demandée ici.
  */
+export const companyAPI = {
+  getAll: async (params) => extractList(await api.get('companies', { params })),
+  // Supervision du parc : SUPER_ADMIN uniquement (controle serveur).
+  getParc: async (active = null) => {
+    if (active !== null && typeof active !== 'boolean') {
+      throw new Error('Le filtre active doit etre un booleen.');
+    }
+    const params = active === null ? {} : { active };
+    return extractList(await api.get('companies/parc', { params }));
+  },
+  getParcById: async (id) => {
+    const valid = typeof id === 'number' ||
+      (typeof id === 'string' && /^\d+$/.test(id));
+    const companyId = Number(id);
+    if (!valid || !Number.isSafeInteger(companyId) || companyId <= 0 || companyId > 2147483647) {
+      throw new Error('Identifiant entreprise invalide.');
+    }
+    const company = await api.get(`companies/parc/${companyId}`);
+    if (!company || typeof company !== 'object' || Array.isArray(company) || Number(company.companyId) !== companyId) {
+      throw new Error('Format de fiche entreprise invalide.');
+    }
+    return company;
+  },
+  getMine: () => api.get('companies/mine'),
+  getById: (id) => api.get(`companies/${id}`),
+  update: (id, data) => api.put(`companies/${id}`, data),
+  setActive: (id, btEnabled) => {
+    if (typeof btEnabled !== 'boolean') return Promise.reject(new Error('Statut invalide.'));
+    return api.patch(`companies/${id}/status`, { btEnabled });
+  }
+};
+export const companiesAPI = companyAPI;
+
 export const boutiqueAPI = {
   getAll: () => api.get('boutiques'),
 
@@ -246,6 +301,39 @@ export const boutiqueAPI = {
 
   syncCodes: () => api.post('boutiques/sync-codes')
 };
+
+// Référentiels V3 : les clés et les codes sont fournis par le serveur.
+export const refAPI = {
+  listRefs: () => api.get('refs'),
+  getAll: (refKey) => api.get(`refs/${encodeURIComponent(refKey)}`),
+  getByCode: (refKey, code) => api.get(`refs/${encodeURIComponent(refKey)}/code/${encodeURIComponent(code)}`)
+};
+
+// M09 - Produits et catégories V3
+export const productAPI = {
+  listCategories: (boutiqueId, btActif = null) => api.get('products/categories', { params: { boutiqueId, btActif } }),
+  createCategory: (boutiqueId, data) => api.post('products/categories', { boutiqueId, vcNomCategorie: data.vcNomCategorie, vcDescription: data.vcDescription }),
+  updateCategory: (id, boutiqueId, data) => api.put(`products/categories/${id}`, { boutiqueId, vcNomCategorie: data.vcNomCategorie, vcDescription: data.vcDescription }),
+  updateCategoryStatus: (id, boutiqueId, btActif) => api.patch(`products/categories/${id}/status`, { boutiqueId, btActif }),
+  getAll: (boutiqueId, filters = {}) => api.get('products', { params: { limit: 0, ...filters, boutiqueId } }),
+  getById: (id, boutiqueId) => api.get(`products/${id}`, { params: { boutiqueId } }),
+  create: (boutiqueId, data) => api.post('products', { boutiqueId, ...pickProductFields(data), dcQuantiteInitiale: data.dcQuantiteInitiale, dcCoutInitial: data.dcCoutInitial, dtPeremptionInitiale: data.dtPeremptionInitiale, lotsJson: data.lotsJson }),
+  update: (id, boutiqueId, data) => api.put(`products/${id}`, { boutiqueId, ...pickProductFields(data) }),
+  updateStatus: (id, boutiqueId, btActif) => api.patch(`products/${id}/status`, { boutiqueId, btActif }),
+  deactivate: (id, boutiqueId) => api.delete(`products/${id}`, { params: { boutiqueId } }),
+  reactivate: (id, boutiqueId) => api.post(`products/${id}/reactivate`, { boutiqueId }),
+  initializeStock: (id, boutiqueId, data) => api.post(`products/${id}/initial-stock`, { boutiqueId, dcQuantite: data.dcQuantite, dcPrixAchatUnitaire: data.dcPrixAchatUnitaire, dtPeremption: data.dtPeremption, lotsJson: data.lotsJson }),
+  getLots: (id, boutiqueId, btActif = null) => api.get(`products/${id}/lots`, { params: { boutiqueId, btActif } }),
+  getStock: (boutiqueId, filters = {}) => api.get(`products/stock/${boutiqueId}`, { params: filters }),
+  getLowStock: boutiqueId => api.get(`products/stock/${boutiqueId}/low`),
+  search: (boutiqueId, q, limit = 50) => api.get('products/search', { params: { boutiqueId, q, limit } }),
+  findByBarcode: (boutiqueId, barcode) => api.get(`products/barcode/${encodeURIComponent(barcode)}`, { params: { boutiqueId } })
+};
+
+function pickProductFields(data) {
+  const keys = ['categorieProduitId', 'vcCodeProduit', 'vcNomProduit', 'vcDescription', 'vcCodeBarre', 'vcUrlImage', 'dcPrixVente', 'dcSeuilAlerteDefaut', 'uniteMesureId'];
+  return Object.fromEntries(keys.map(key => [key, data[key]]));
+}
 
 export const articleAPI = {
   getAll: (params) => api.get('articles', { params }),
@@ -286,31 +374,9 @@ export const articleAPI = {
     api.post(`articles/transfer/${id}/cancel`)
 };
 
-let fournisseursCache = null;
-let fournisseursCacheTime = 0;
-const CACHE_TTL = 30000;
-
+// Aucun cache partagé entre entreprises.
 export const fournisseurAPI = {
-  getAll: async (params) => {
-    const now = Date.now();
-
-    if (
-      !params &&
-      fournisseursCache &&
-      (now - fournisseursCacheTime) < CACHE_TTL
-    ) {
-      return fournisseursCache;
-    }
-
-    const res = await api.get('fournisseurs', { params });
-
-    if (!params) {
-      fournisseursCache = res;
-      fournisseursCacheTime = now;
-    }
-
-    return res;
-  },
+  getAll: (params) => api.get('fournisseurs', { params }),
 
   create: (data) => api.post('fournisseurs', data),
   update: (id, data) => api.put(`fournisseurs/${id}`, data),
@@ -418,7 +484,10 @@ export const auditAPI = {
 };
 
 export const userAPI = {
-  getAll: () => api.get('auth/users')
+  getAll: (params) => authAPI.getUsers(params),
+  getById: (id) => api.get(`users/${id}`),
+  updateMe: (data) => api.put('users/me', data),
+  setActive: (id, btIsActive) => api.put(`users/${id}/active`, { btIsActive })
 };
 
 export const cacheAPI = {

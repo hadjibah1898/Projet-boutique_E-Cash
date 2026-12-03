@@ -4,12 +4,139 @@
  */
 
 import React, { useState, useEffect, useCallback } from 'react';
-import { Card, Table, Button, Badge, Modal, Form, Spinner, InputGroup, OverlayTrigger, Tooltip, Tabs, Tab } from 'react-bootstrap';
-import { authAPI, boutiqueAPI } from '../services/api';
+import { Card, Table, Button, Badge, Modal, Form, Spinner, InputGroup, OverlayTrigger, Tooltip, Tabs, Tab, Row, Col, Alert, Pagination } from 'react-bootstrap';
+import { authAPI, boutiqueAPI, companyAPI } from '../services/api';
 import { toast } from 'react-toastify';
 import { useSearchParams } from 'react-router-dom';
 
-const UsersView = () => {
+// Vue de supervision : aucun appel de mutation.
+const listOf = response => {
+    const rows = [response, response?.data, response?.data?.data, response?.data?.users].find(Array.isArray);
+    if (!rows) throw new Error('Format de réponse inattendu.');
+    return rows;
+};
+const roleCodeOf = u => {
+    const role = String(u.roleCode ?? u.role ?? '').trim().toUpperCase();
+    return ({ SUPERADMIN: 'SUPER_ADMIN', 'GÉRANT': 'MANAGER', GERANT: 'MANAGER', CAISSIER: 'CASHIER' })[role] || role;
+};
+const statusOf = u => {
+    const value = u.active ?? u.btIsActive ?? u.btActif;
+    return value === true || value === 1 ? true : value === false || value === 0 ? false : null;
+};
+const displayDate = value => {
+    const d = value ? new Date(value) : null;
+    return d && !Number.isNaN(d.getTime()) ? d.toLocaleString('fr-FR') : '—';
+};
+const SuperAdminUsersView = () => {
+    const [users, setUsers] = useState([]);
+    const [companies, setCompanies] = useState([]);
+    const [loading, setLoading] = useState(true);
+    const [errors, setErrors] = useState([]);
+    const [complete, setComplete] = useState(false);
+    const [search, setSearch] = useState('');
+    const [role, setRole] = useState('');
+    const [company, setCompany] = useState('');
+    const [store, setStore] = useState('');
+    const [tab, setTab] = useState('all');
+    const [page, setPage] = useState(1);
+    const sequence = React.useRef(0);
+    const load = useCallback(async () => {
+        const request = ++sequence.current;
+        setLoading(true);
+        setErrors([]);
+        setComplete(false);
+        const results = await Promise.allSettled([
+            Promise.resolve().then(() => authAPI.getUsers()).then(listOf),
+            Promise.resolve().then(() => authAPI.getDeletedUsers()).then(listOf),
+            Promise.resolve().then(() => companyAPI.getAll()).then(listOf)
+        ]);
+        if (request !== sequence.current) return;
+        const merged = new Map();
+        const messages = [];
+        results.forEach((result, i) => {
+            if (result.status === 'rejected') {
+                messages.push(`${['Utilisateurs', 'Comptes désactivés', 'Entreprises'][i]} : ${result.reason?.response?.data?.message || result.reason?.message || 'Chargement impossible.'}`);
+            }
+        });
+        for (let i = 0; i < 2; i++) {
+            if (results[i].status !== 'fulfilled') continue;
+            for (const u of results[i].value) {
+                const id = u.userId ?? u._id ?? u.utilisateurId;
+                if (id == null) { messages.push('Un compte sans identifiant a été ignoré.'); continue; }
+                const key = String(id);
+                const previous = merged.get(key) || {};
+                merged.set(key, { ...previous, ...u, id: key, active: i === 1 ? false : statusOf(u) });
+            }
+        }
+        setUsers([...merged.values()]);
+        setCompanies(results[2].status === 'fulfilled' ? results[2].value : []);
+        setComplete(results.slice(0, 2).every(r => r.status === 'fulfilled') && !messages.some(m => m.includes('sans identifiant')));
+        setErrors(messages);
+        setLoading(false);
+    }, []);
+    useEffect(() => {
+        load();
+        window.addEventListener('registrationProcessed', load);
+        return () => { ++sequence.current; window.removeEventListener('registrationProcessed', load); };
+    }, [load]);
+    const companyName = u => companies.find(c => String(c.companyId ?? c.entrepriseId ?? c._id) === String(u.companyId))?.vcCompanyName || u.vcCompanyName || u.vcNomEntreprise || (u.companyId != null ? `Entreprise #${u.companyId}` : '—');
+    const storeName = u => u.boutique?.nom || u.vcStoreName || u.vcNomBoutique || (u.storeId != null ? `Boutique #${u.storeId}` : '—');
+    const nameOf = u => [u.vcFirstName ?? u.vcPrenom, u.vcLastName ?? u.vcNom].filter(Boolean).join(' ') || u.nom || '—';
+    const companyOptions = [...new Map(users.filter(u => u.companyId != null).map(u => [String(u.companyId), companyName(u)])).entries()];
+    const storeOptions = [...new Map(users.filter(u => u.storeId != null && (!company || String(u.companyId) === company)).map(u => [String(u.storeId), storeName(u)])).entries()];
+    const active = users.filter(u => statusOf(u) === true).length;
+    const inactive = users.filter(u => statusOf(u) === false).length;
+    const filtered = users.filter(u => {
+        const matches = [nameOf(u), u.email, u.vcEmail, u.telephone, u.vcPhoneNumber].some(v => String(v ?? '').toLowerCase().includes(search.trim().toLowerCase()));
+        return matches && (!role || roleCodeOf(u) === role) && (!company || String(u.companyId) === company) && (!store || String(u.storeId) === store) && (tab === 'all' || statusOf(u) === (tab === 'active'));
+    });
+    useEffect(() => { setPage(1); }, [search, role, company, store, tab]);
+    const pages = Math.max(1, Math.ceil(filtered.length / 10));
+    const current = Math.min(page, pages);
+    return (
+        <div className="p-4 animate__animated animate__fadeIn">
+            <div className="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
+                <div><h3 className="fw-bold text-primary mb-0">Supervision des utilisateurs</h3><p className="text-muted mb-0">Consultation des comptes de la plateforme</p></div>
+                <Button variant="outline-primary" disabled={loading} onClick={load}>Actualiser</Button>
+            </div>
+            {errors.length > 0 && <Alert variant="warning">{errors.map((e, i) => <div key={i}>{e}</div>)}{!complete && <div>Liste potentiellement incomplète.</div>}</Alert>}
+            <Row className="g-3 mb-4">
+                {[["Total utilisateurs", users.length, 'primary'], ['Comptes actifs', active, 'success'], ['Comptes désactivés', inactive, 'danger']].map(([label, count, color]) => <Col xs={12} md={4} key={label}><Card className="border-0 shadow-sm rounded-4 h-100"><Card.Body><div className="text-muted">{label}</div><h3 className={`fw-bold text-${color} mb-0`}>{complete ? count : '—'}</h3></Card.Body></Card></Col>)}
+            </Row>
+            <Card className="border-0 shadow-sm rounded-4 overflow-hidden">
+                <Card.Header className="bg-body border-0 p-3">
+                    <Row className="g-2">
+                        <Col xs={12} lg={4}><Form.Control aria-label="Rechercher" placeholder="Nom, email ou téléphone" value={search} onChange={e => setSearch(e.target.value)} /></Col>
+                        <Col xs={12} md={4} lg={2}><Form.Select aria-label="Rôle" value={role} onChange={e => setRole(e.target.value)}><option value="">Tous les rôles</option>{['SUPER_ADMIN','ADMIN','MANAGER','CASHIER'].map(r => <option key={r}>{r}</option>)}</Form.Select></Col>
+                        <Col xs={12} md={4} lg={3}><Form.Select aria-label="Entreprise" value={company} onChange={e => {setCompany(e.target.value); setStore('');}}><option value="">Toutes les entreprises</option>{companyOptions.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</Form.Select></Col>
+                        <Col xs={12} md={4} lg={3}><Form.Select aria-label="Boutique" value={store} onChange={e => setStore(e.target.value)}><option value="">Toutes les boutiques</option>{storeOptions.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</Form.Select></Col>
+                    </Row>
+                </Card.Header>
+                <Card.Body className="p-0">
+                    <Tabs activeKey={tab} onSelect={k => k && setTab(k)} id="supervision-users-tabs" className="px-3 pt-3 mb-3">
+                        <Tab eventKey="all" title="Tous les comptes" />
+                        <Tab eventKey="active" title="Comptes actifs" />
+                        <Tab eventKey="inactive" title="Comptes désactivés" />
+                    </Tabs>
+                    <Table responsive hover className="align-middle mb-0">
+                        <thead className="small text-uppercase"><tr>{['Utilisateur','Rôle','Entreprise','Boutique','Création','Dernière connexion','Statut'].map(h => <th key={h}>{h}</th>)}</tr></thead>
+                        <tbody>
+                            {loading ? <tr><td colSpan={7} className="text-center py-5"><Spinner animation="border" /></td></tr> : filtered.length ? filtered.slice((current - 1) * 10, current * 10).map(u => <tr key={u.id}>
+                                <td><div className="fw-bold">{nameOf(u)}</div><div className="small text-muted">{u.email ?? u.vcEmail ?? '—'}</div><div className="small text-muted">{u.telephone ?? u.vcPhoneNumber ?? '—'}</div></td>
+                                <td><Badge bg="secondary">{roleCodeOf(u) || '—'}</Badge></td><td>{companyName(u)}</td><td>{storeName(u)}</td>
+                                <td>{displayDate(u.createdAt ?? u.dtCreatedAt ?? u.dtCreation)}</td><td>{displayDate(u.dtLastLogin ?? u.dtDerniereConnexion ?? u.lastLogin)}</td>
+                                <td><Badge bg={statusOf(u) === true ? 'success' : statusOf(u) === false ? 'danger' : 'secondary'}>{statusOf(u) === true ? 'Actif' : statusOf(u) === false ? 'Désactivé' : 'Inconnu'}</Badge></td>
+                            </tr>) : <tr><td colSpan={7} className="text-center text-muted py-5">{complete ? 'Aucun utilisateur trouvé.' : 'Données indisponibles ou incomplètes.'}</td></tr>}
+                        </tbody>
+                    </Table>
+                </Card.Body>
+                <Card.Footer className="bg-body d-flex flex-wrap justify-content-between align-items-center gap-2"><small className="text-muted">{filtered.length} résultat(s) · Consultation uniquement</small><Pagination className="mb-0"><Pagination.Prev disabled={loading || current === 1} onClick={() => setPage(current - 1)} /><Pagination.Item active>{current} / {pages}</Pagination.Item><Pagination.Next disabled={loading || current === pages} onClick={() => setPage(current + 1)} /></Pagination></Card.Footer>
+            </Card>
+        </div>
+    );
+};
+
+const LegacyUsersView = () => {
     const [searchParams, setSearchParams] = useSearchParams();
     const [users, setUsers] = useState([]);
     const [loading, setLoading] = useState(true);
@@ -430,4 +557,8 @@ const UsersView = () => {
     );
 };
 
+const UsersView = () => {
+    const role = String(localStorage.getItem('roleCode') || localStorage.getItem('userRole') || '').trim().toUpperCase();
+    return ['SUPER_ADMIN', 'SUPERADMIN'].includes(role) ? <SuperAdminUsersView /> : <LegacyUsersView />;
+};
 export default UsersView;

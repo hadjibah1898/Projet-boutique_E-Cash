@@ -80,8 +80,8 @@ const CentraleStockView = () => {
                 title={`Dépôt Principal (${centralShop.nom})`} 
                 headerActions={headerActions} 
             />
-            <RestockModal show={showRestockModal} onHide={() => setShowRestockModal(false)} onSuccess={handleRestockSuccess} />
-            <SupplyModal show={showSupplyModal} onHide={() => setShowSupplyModal(false)} onSuccess={handleRestockSuccess} />
+            <RestockModal sourceStoreId={centralShop._id} show={showRestockModal} onHide={() => setShowRestockModal(false)} onSuccess={handleRestockSuccess} />
+            <SupplyModal storeId={centralShop._id} show={showSupplyModal} onHide={() => setShowSupplyModal(false)} onSuccess={handleRestockSuccess} />
         </>
     ) : null;
 };

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Button, Form, Modal, Alert, Spinner, Badge, OverlayTrigger, Tooltip, Card, Pagination } from 'react-bootstrap';
 import TableComponent from './common/Table';
 import { authAPI, boutiqueAPI, venteAPI } from '../services/api';
@@ -12,6 +12,11 @@ const ManagersView = () => {
   const [successMessage, setSuccessMessage] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
   const [filterBoutique, setFilterBoutique] = useState('');
+  const [filterStatus, setFilterStatus] = useState('');
+  const [statusManager, setStatusManager] = useState(null);
+  const [statusLoading, setStatusLoading] = useState(false);
+  const [statusError, setStatusError] = useState('');
+  const statusLock = useRef(false);
   
   const [currentPage, setCurrentPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
@@ -34,10 +39,10 @@ const ManagersView = () => {
       setLoading(true);
       setError('');
       
-      const params = { page: currentPage, limit: itemsPerPage, search: searchTerm, role: 'Gérant', boutique: filterBoutique || undefined };
+      
       
       const [managersRes, boutiquesRes] = await Promise.all([
-        authAPI.getUsers(params),
+        authAPI.getUsers(),
         boutiqueAPI.getAll()
       ]);
 
@@ -51,25 +56,45 @@ const ManagersView = () => {
       else if (Array.isArray(boutiquesRes?.data)) boutiquesList = boutiquesRes.data;
       else if (Array.isArray(boutiquesRes?.data?.data)) boutiquesList = boutiquesRes.data.data;
 
-      // ✅ On normalise l'email ET on croise le storeId pour trouver le nom de la boutique
-      const normalizedManagers = managersList.map(m => {
-        // Chercher l'ID de la boutique dans toutes les propriétés possibles
-        const bId = m.storeId || m.boutique?._id || m.boutique;
-        // Trouver le nom dans la liste des boutiques chargées
-        const foundBoutique = boutiquesList.find(b => String(b._id || b.storeId) === String(bId));
-        
+      const stores = boutiquesList.map(b => ({
+        ...b,
+        storeId: b.storeId ?? b._id ?? b.boutiqueId,
+        nom: b.nom ?? b.vcStoreName ?? b.vcNomBoutique,
+        active: [true, 1, '1', 'true'].includes(b.active ?? b.btEnabled ?? b.btActif)
+      })).filter(b => Number.isSafeInteger(Number(b.storeId)) && Number(b.storeId) > 0);
+
+      const normalizedManagers = managersList.filter(m =>
+        ['MANAGER', 'GÉRANT', 'GERANT'].includes(String(m.roleCode ?? m.role ?? '').toUpperCase())
+      ).map(m => {
+        const id = m.userId ?? m._id;
+        const assignedStores = stores.filter(b => Array.isArray(b.vendeurs) && b.vendeurs.some(v =>
+          String(typeof v === 'object' && v !== null ? (v.userId ?? v._id ?? v.utilisateurId) : v) === String(id)
+        ));
+        const bId = m.storeId ?? m.boutiqueId ?? m.boutique?._id ??
+          (assignedStores.length === 1 ? assignedStores[0].storeId : null);
+        const found = stores.find(b => String(b.storeId) === String(bId));
         return {
           ...m,
-          email: m.email || m.vcEmail || 'N/A',
-          boutiqueNom: foundBoutique ? foundBoutique.nom : (m.boutique?.nom || m.boutiqueNom || 'N/A'),
-          storeId: bId || ''
+          _id: id,
+          active: [true, 1, '1', 'true'].includes(m.active ?? m.btIsActive ?? m.btActif)
+            ? true : [false, 0, '0', 'false'].includes(m.active ?? m.btIsActive ?? m.btActif) ? false : null,
+          email: m.email ?? m.vcEmail ?? '',
+          boutiqueNom: m.vcStoreName ?? m.boutique?.nom ?? found?.nom ?? m.boutiqueNom ?? 'Non renseignée',
+          storeId: bId ?? ''
         };
       });
-
-      setManagers(normalizedManagers);
-      setTotalPages(managersRes?.totalPages || managersRes?.data?.totalPages || 1);
-      setBoutiques(boutiquesList.filter(b => b.type !== 'Centrale' && b.type !== 'Bar'));
-      
+      const term = searchTerm.trim().toLowerCase();
+      const filtered = normalizedManagers.filter(m =>
+        (!filterBoutique || String(m.storeId) === String(filterBoutique)) &&
+        (!filterStatus || m.active === (filterStatus === 'active')) &&
+        [m.nom, m.email, m.telephone, m.boutiqueNom].some(v => String(v ?? '').toLowerCase().includes(term))
+      );
+      const pages = Math.max(1, Math.ceil(filtered.length / itemsPerPage));
+      const page = Math.min(currentPage, pages);
+      setManagers(filtered.slice((page - 1) * itemsPerPage, page * itemsPerPage));
+      setTotalPages(pages);
+      if (page !== currentPage) setCurrentPage(page);
+      setBoutiques(stores);      
     } catch (err) {
       console.error("Erreur complète :", err);
       setError(err.response?.data?.message || 'Erreur lors du chargement des données.');
@@ -77,7 +102,7 @@ const ManagersView = () => {
     } finally {
       setLoading(false);
     }
-  }, [currentPage, searchTerm, filterBoutique]);
+  }, [currentPage, searchTerm, filterBoutique, filterStatus]);
 
   useEffect(() => {
     fetchData();
@@ -101,15 +126,20 @@ const ManagersView = () => {
       });
     } else {
       setEditMode(false);
-      setFormData({ nom: '', prenom: '', email: '', password: '', storeId: filterBoutique || '' });
+      setFormData({ nom: '', prenom: '', email: '', password: '', storeId: boutiques.some(b => String(b.storeId) === String(filterBoutique) && b.active) ? filterBoutique : '' });
     }
     setShowModal(true);
+  };
+
+  const isActiveStore = (b) => {
+    const status = b.active ?? b.btEnabled ?? b.btActif;
+    return status === true || status === 1;
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
-    if (!editMode && !formData.storeId) return toast.error("Veuillez sélectionner une boutique.");
+    if (!editMode && !boutiques.some(b => String(b.storeId) === String(formData.storeId) && isActiveStore(b))) return toast.error("Veuillez sélectionner une boutique active.");
 
     try {
       if (editMode) {
@@ -128,6 +158,44 @@ const ManagersView = () => {
       const msg = err.response?.data?.message || "Une erreur est survenue lors de l'enregistrement.";
       setError(msg);
       toast.error(msg);
+    }
+  };
+
+  const openStatusModal = (manager) => {
+    if (typeof manager.active !== 'boolean') return;
+    setStatusError('');
+    setStatusManager(manager);
+  };
+
+  const closeStatusModal = () => {
+    if (statusLock.current) return;
+    setStatusManager(null);
+    setStatusError('');
+  };
+
+  const confirmStatus = async () => {
+    if (!statusManager || statusLock.current || typeof statusManager.active !== 'boolean') return;
+    const id = Number(statusManager._id);
+    if (!Number.isSafeInteger(id) || id <= 0 || id > 2147483647) {
+      setStatusError('Identifiant du gérant invalide.');
+      return;
+    }
+    const target = !statusManager.active;
+    statusLock.current = true;
+    setStatusLoading(true);
+    setStatusError('');
+    setSuccessMessage('');
+    try {
+      if (target) await authAPI.restoreManager(id);
+      else await authAPI.deleteManager(id);
+      setStatusManager(null);
+      setSuccessMessage(target ? 'Gérant réactivé avec succès.' : 'Gérant désactivé avec succès.');
+      await fetchData();
+    } catch (err) {
+      setStatusError(err.response?.data?.message || err.message || 'Impossible de modifier le statut.');
+    } finally {
+      statusLock.current = false;
+      setStatusLoading(false);
     }
   };
 
@@ -168,7 +236,7 @@ const ManagersView = () => {
     { 
       key: 'active', 
       label: 'Statut', 
-      render: (a) => <Badge bg={a ? 'success' : 'danger'}>{a ? 'Actif' : 'Inactif'}</Badge> 
+      render: (a) => <Badge bg={a === true ? 'success' : a === false ? 'danger' : 'secondary'}>{a === true ? 'Actif' : a === false ? 'Inactif' : 'Inconnu'}</Badge> 
     },
     {
       key: 'actions',
@@ -185,6 +253,15 @@ const ManagersView = () => {
               <iconify-icon icon="solar:pen-new-square-linear" style={{ fontSize: '20px' }}></iconify-icon>
             </Button>
           </OverlayTrigger>
+          {typeof manager.active === 'boolean' && (
+            <OverlayTrigger overlay={<Tooltip>{manager.active ? 'Désactiver' : 'Réactiver'}</Tooltip>}>
+              <Button variant="link" className={`p-0 ${manager.active ? 'text-danger' : 'text-success'}`}
+                aria-label={manager.active ? 'Désactiver le gérant' : 'Réactiver le gérant'}
+                disabled={statusLoading} onClick={() => openStatusModal(manager)}>
+                <iconify-icon icon={manager.active ? 'solar:pause-circle-bold' : 'solar:play-circle-bold'} className="fs-5" />
+              </Button>
+            </OverlayTrigger>
+          )}
         </div>
       )
     }
@@ -205,7 +282,12 @@ const ManagersView = () => {
         <Form.Control className="w-25 shadow-sm" placeholder="Rechercher..." value={searchTerm} onChange={(e) => { setSearchTerm(e.target.value); setCurrentPage(1); }} />
         <Form.Select className="w-25 shadow-sm" value={filterBoutique} onChange={(e) => { setFilterBoutique(e.target.value); setCurrentPage(1); }}>
           <option value="">Toutes les boutiques</option>
-          {boutiques.map(b => <option key={b._id || b.storeId} value={b._id || b.storeId}>{b.nom || b.vcStoreName}</option>)}
+          {boutiques.map(b => <option key={b.storeId} value={b.storeId}>{b.nom || b.vcStoreName}</option>)}
+        </Form.Select>
+        <Form.Select className="w-25 shadow-sm" aria-label="Filtrer par statut" value={filterStatus} onChange={e => { setFilterStatus(e.target.value); setCurrentPage(1); }}>
+          <option value="">Tous les statuts</option>
+          <option value="active">Actifs</option>
+          <option value="inactive">Inactifs</option>
         </Form.Select>
       </div>
 
@@ -249,10 +331,12 @@ const ManagersView = () => {
             )}
             <Form.Group>
               <Form.Label>Boutique</Form.Label>
-              <Form.Select value={formData.storeId} onChange={e => setFormData({...formData, storeId: e.target.value})} required>
-                <option value="">Sélectionner une boutique</option>
-                {boutiques.map(b => <option key={b._id || b.storeId} value={b._id || b.storeId}>{b.nom || b.vcStoreName}</option>)}
+              <Form.Select disabled={editMode} value={formData.storeId} onChange={e => setFormData({...formData, storeId: e.target.value})} required>
+                <option value="">{boutiques.some(isActiveStore) ? 'Sélectionner une boutique' : 'Aucune boutique active disponible'}</option>
+                {boutiques.filter(b => editMode || isActiveStore(b)).map(b => <option key={b.storeId} value={b.storeId}>{b.nom || b.vcStoreName}{['Centrale', 'MAGASIN_PRINCIPAL'].includes(b.type) ? ' (Dépôt principal)' : ''}</option>)}
               </Form.Select>
+              {editMode && <Form.Text>La modification du profil ne change pas l'affectation.</Form.Text>}
+              {!editMode && !boutiques.some(isActiveStore) && <Alert variant="warning" className="mt-2 mb-0">Aucune boutique active retournée par le serveur.</Alert>}
             </Form.Group>
           </Modal.Body>
           <Modal.Footer>
@@ -260,6 +344,25 @@ const ManagersView = () => {
             <Button variant="primary" type="submit">Enregistrer</Button>
           </Modal.Footer>
         </Form>
+      </Modal>
+
+      <Modal show={statusManager !== null} onHide={closeStatusModal} centered backdrop={statusLoading ? 'static' : true} keyboard={!statusLoading}>
+        <Modal.Header closeButton={!statusLoading}>
+          <Modal.Title>{statusManager?.active ? 'Désactiver le gérant' : 'Réactiver le gérant'}</Modal.Title>
+        </Modal.Header>
+        <Modal.Body>
+          {statusError && <Alert variant="danger">{statusError}</Alert>}
+          <Alert variant={statusManager?.active ? 'warning' : 'success'} className="mb-0">
+            Voulez-vous vraiment {statusManager?.active ? 'désactiver' : 'réactiver'} le compte de <strong>{statusManager?.nom}</strong> ?
+            <p className="mb-0 mt-2">{statusManager?.active ? 'Cette action demande la désactivation du compte, sans suppression de ses données.' : 'Cette action demande la réactivation du compte.'}</p>
+          </Alert>
+        </Modal.Body>
+        <Modal.Footer>
+          <Button variant="secondary" disabled={statusLoading} onClick={closeStatusModal}>Annuler</Button>
+          <Button variant={statusManager?.active ? 'danger' : 'success'} disabled={statusLoading || !statusManager} onClick={confirmStatus}>
+            {statusLoading ? <><Spinner animation="border" size="sm" className="me-2" />Traitement...</> : statusManager?.active ? 'Désactiver' : 'Réactiver'}
+          </Button>
+        </Modal.Footer>
       </Modal>
 
       <Modal show={showHistoryModal} onHide={() => setShowHistoryModal(false)} size="lg">

@@ -1,0 +1,88 @@
+/* StockDash — inscription, styles isolés */
+.sd-register {
+    --sd-blue: #0d6efd;
+    --sd-blue-deep: #0845a5;
+    --sd-bg: #f5f7f9;
+    --sd-surface: #fff;
+    --sd-text: #212529;
+    --sd-border: #dee2e6;
+    --sd-input: #f8f9fa;
+    min-height: 100vh;
+    background: var(--sd-bg);
+    color: var(--sd-text);
+}
+.sd-register .sd-register-layout { min-height: 100vh; }
+.sd-register .sd-register-hero.mesh-gradient {
+    background: linear-gradient(135deg, #0d6efd 0%, #0845a5 100%);
+}
+.sd-register .glass-bubble {
+    position: absolute;
+    border-radius: 50%;
+    background: rgba(255,255,255,.07);
+    border: 1px solid rgba(255,255,255,.13);
+    pointer-events: none;
+}
+.sd-register .sd-register-main { background: var(--sd-bg); }
+.sd-register .sd-register-card {
+    width: 100%; max-width: 680px;
+    background: var(--sd-surface);
+    padding: clamp(22px, 3vw, 40px);
+    border: 1px solid var(--sd-border);
+    border-radius: 18px;
+    box-shadow: 0 4px 18px rgba(33,37,41,.07);
+}
+.sd-register .sd-register-section { margin-bottom: 24px; }
+.sd-register .modern-label {
+    font-size: .875rem; font-weight: 600;
+    color: var(--sd-text); margin-bottom: .5rem;
+}
+.sd-register .modern-input {
+    min-height: 46px;
+    background-color: var(--sd-input) !important;
+    color: var(--sd-text);
+    border: 1px solid var(--sd-border) !important;
+    padding: .65rem .9rem !important;
+    border-radius: 8px !important;
+    font-size: .95rem;
+    transition: border-color .2s, box-shadow .2s;
+}
+.sd-register .modern-input:focus {
+    background-color: var(--sd-surface) !important;
+    border-color: var(--sd-blue) !important;
+    box-shadow: 0 0 0 3px rgba(13,110,253,.14) !important;
+    color: var(--sd-text);
+}
+.sd-register .modern-input.is-invalid { border-color: #dc3545 !important; }
+.sd-register .modern-input.is-invalid:focus { box-shadow: 0 0 0 3px rgba(220,53,69,.14) !important; }
+.sd-register .input-group > .form-control.modern-input { border-radius: 8px 0 0 8px !important; }
+.sd-register .input-group > .btn.modern-input {
+    border-radius: 0 8px 8px 0 !important;
+    border-left: 0 !important;
+    flex-shrink: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    padding: 0 .9rem !important;
+}
+.sd-register .input-group > .btn:focus-visible { outline: 2px solid var(--sd-blue); outline-offset: 2px; }
+.sd-register .btn-primary-gradient {
+    background: linear-gradient(135deg, #0d6efd, #0845a5);
+    border: 1px solid transparent;
+    border-radius: 8px;
+    font-weight: 600;
+    color: #fff;
+    transition: box-shadow .2s, background .2s;
+}
+.sd-register .btn-primary-gradient:hover:not(:disabled) { background: #0b5ed7; box-shadow: 0 4px 12px rgba(13,110,253,.2); }
+.sd-register .btn-primary-gradient:disabled { opacity: .65; }
+.sd-register .alert { font-size: .9rem; }
+.sd-register a { color: var(--sd-blue); font-weight: 600; }
+[data-bs-theme="dark"] .sd-register, .sd-register[data-bs-theme="dark"] {
+    --sd-bg: #151a21; --sd-surface: #212529; --sd-text: #e9ecef;
+    --sd-border: #495057; --sd-input: #2b3035;
+}
+@media (max-width: 575.98px) {
+    .sd-register .sd-register-card { padding: 22px 18px; border-radius: 12px; }
+    .sd-register .sd-register-main { align-items: flex-start !important; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .sd-register *, .sd-register *::before, .sd-register *::after { animation: none !important; transition: none !important; }
+}

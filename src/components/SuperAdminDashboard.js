@@ -1,228 +1,479 @@
-// src/components/SuperAdminDashboard.js
-import React, { useState, useEffect } from 'react';
-import { Card, Row, Col, Spinner, Alert, Badge, Table } from 'react-bootstrap';
+
+/**
+ * @file SuperAdminDashboard.js
+ * @description Tableau de bord global du SUPER_ADMIN.
+ */
+
+import React, {
+    useState,
+    useEffect,
+    useCallback,
+    useRef
+} from 'react';
+
+import {
+    Card,
+    Row,
+    Col,
+    Spinner,
+    Alert,
+    Badge,
+    Table,
+    Button
+} from 'react-bootstrap';
+
 import { Link } from 'react-router-dom';
-import { dashboardAPI, authAPI } from '../services/api';
+import { authAPI } from '../services/api';
+
+import './SuperAdminDashboard.css';
+
+// Extraction des données API
+const rowsOf = (response) => {
+    const rows = [
+        response,
+        response?.data,
+        response?.data?.data
+    ].find(Array.isArray);
+
+    if (!rows) {
+        throw new Error('Format de réponse inattendu.');
+    }
+
+    return rows;
+};
+
+// Formatage des dates
+const dateOf = (value) => {
+    const date = value ? new Date(value) : null;
+
+    return date && !Number.isNaN(date.getTime())
+        ? date.toLocaleDateString('fr-FR')
+        : '—';
+};
+
+// Normalisation des rôles
+const roleOf = (row) =>
+    String(
+        row.roleCode ??
+        row.role ??
+        row.vcCodeRole ??
+        ''
+    ).toUpperCase();
+
+// Calcul des statistiques
+const numberOf = (rows, predicate) =>
+    rows === null
+        ? '—'
+        : rows.filter(predicate).length;
+
+// Gestion des erreurs
+const errorOf = (err) =>
+    err?.response?.data?.message ||
+    err?.message ||
+    'Chargement impossible.';
+
+// Composant statistique
+const Metric = ({ label, value, icon, color }) => (
+    <Col xs={12} sm={6} lg={4}>
+        <Card className="sad-metric h-100">
+            <Card.Body className="d-flex align-items-center gap-3 p-3 p-xl-4">
+
+                <div className={`sad-metric-icon sad-tone-${color}`}>
+                    <iconify-icon icon={icon} />
+                </div>
+
+                <div className="sad-metric-content">
+                    <div className="sad-muted small mb-1">
+                        {label}
+                    </div>
+
+                    <h3 className="fw-bold mb-0">
+                        {value}
+                    </h3>
+                </div>
+
+            </Card.Body>
+        </Card>
+    </Col>
+);
 
 const SuperAdminDashboard = () => {
-    const [stats, setStats] = useState(null);
-    const [pendingRegistrations, setPendingRegistrations] = useState([]);
+
+    const [users, setUsers] = useState(null);
+    const [pending, setPending] = useState(null);
+    const [errors, setErrors] = useState([]);
     const [loading, setLoading] = useState(true);
-    const [error, setError] = useState('');
 
-    const loadPendingRegistrations = async () => {
-        try {
-            const regs = await authAPI.getPendingAdminRegistrations();
-            setPendingRegistrations(Array.isArray(regs) ? regs : []);
-        } catch (err) {
-            // Non bloquant : le tableau reste vide mais le reste du dashboard fonctionne
-            setPendingRegistrations([]);
+    const sequence = useRef(0);
+
+    // Chargement des données
+    const load = useCallback(async () => {
+
+        const request = ++sequence.current;
+
+        setLoading(true);
+        setErrors([]);
+
+        const sources = [
+            [
+                'Utilisateurs',
+                () => authAPI.getUsers(),
+                setUsers
+            ],
+            [
+                'Inscriptions',
+                () => authAPI.getPendingAdminRegistrations(),
+                setPending
+            ]
+        ];
+
+        const results = await Promise.allSettled(
+            sources.map(async ([, fetch]) =>
+                rowsOf(await fetch())
+            )
+        );
+
+        // Ignorer les anciennes requêtes
+        if (request !== sequence.current) {
+            return;
         }
-    };
 
-    useEffect(() => {
-        const fetchStats = async () => {
-            try {
-                const res = await dashboardAPI.getSuperAdminStats();
-                setStats(res);
-            } catch (err) {
-                setError("Impossible de charger les statistiques globales.");
-            } finally {
-                setLoading(false);
+        const failures = [];
+
+        results.forEach((result, index) => {
+
+            const [label, , setter] = sources[index];
+
+            if (result.status === 'fulfilled') {
+                setter(result.value);
+            } else {
+                setter(null);
+
+                failures.push(
+                    `${label} : ${errorOf(result.reason)}`
+                );
             }
-        };
-        fetchStats();
-        loadPendingRegistrations();
+        });
+
+        setErrors(failures);
+        setLoading(false);
+
     }, []);
 
-    // Rafraîchissement après traitement d'une demande
+    // Chargement initial et actualisation
     useEffect(() => {
-        const handler = () => loadPendingRegistrations();
-        window.addEventListener('registrationProcessed', handler);
-        return () => window.removeEventListener('registrationProcessed', handler);
-    }, []);
 
-    const formatCurrency = (amount) => {
-        return (Number(amount) || 0).toLocaleString('fr-FR') + ' GNF';
-    };
+        load();
 
-    if (loading) return <div className="text-center p-5"><Spinner animation="border" variant="primary" /></div>;
+        window.addEventListener(
+            'registrationProcessed',
+            load
+        );
+
+        return () => {
+
+            ++sequence.current;
+
+            window.removeEventListener(
+                'registrationProcessed',
+                load
+            );
+        };
+
+    }, [load]);
 
     return (
-        <div className="p-4">
-            <div className="d-flex justify-content-between align-items-center mb-4">
-                <h3 className="fw-bold">Tableau de Bord Global</h3>
-                <Badge bg="dark" className="p-2">SuperAdmin</Badge>
+        <div className="sad-dashboard p-3 p-lg-4">
+
+            {/* BANDEAU PRINCIPAL */}
+
+            <section
+                className="sad-hero mb-4"
+                aria-labelledby="sad-title"
+            >
+
+                <iconify-icon
+                    class="sad-hero-decoration"
+                    icon="solar:buildings-bold-duotone"
+                    aria-hidden="true"
+                />
+
+                <div className="sad-hero-content">
+
+                    <div className="d-flex flex-wrap align-items-center gap-3 mb-2">
+
+                        <h1
+                            id="sad-title"
+                            className="sad-title mb-0"
+                        >
+                            Tableau de bord global
+                        </h1>
+
+                        <Button
+                            variant="light"
+                            className="sad-refresh"
+                            disabled={loading}
+                            onClick={load}
+                        >
+                            {loading ? (
+                                <Spinner
+                                    animation="border"
+                                    size="sm"
+                                />
+                            ) : (
+                                <iconify-icon
+                                    icon="solar:refresh-bold"
+                                />
+                            )}
+
+                            {loading
+                                ? 'Chargement...'
+                                : 'Actualiser'}
+                        </Button>
+
+                    </div>
+
+                    <p className="sad-subtitle">
+                        Administration de la plateforme StockDash
+                    </p>
+
+                    <div className="sad-hero-stats">
+
+                        {[
+                            [
+                                users?.length ?? '—',
+                                'Utilisateurs'
+                            ],
+                            [
+                                pending?.length ?? '—',
+                                'Demandes en attente'
+                            ]
+                        ].map(([value, label]) => (
+
+                            <div
+                                className="sad-hero-stat"
+                                key={label}
+                            >
+                                <strong>{value}</strong>
+                                <span>{label}</span>
+                            </div>
+
+                        ))}
+
+                    </div>
+
+                </div>
+
+            </section>
+
+            {/* VUE D'ENSEMBLE */}
+
+            <div className="sad-section-heading mb-3">
+
+                <iconify-icon
+                    icon="solar:widget-bold-duotone"
+                />
+
+                Vue d’ensemble
+
+                <span className="sad-role ms-auto">
+                    SUPER_ADMIN
+                </span>
+
             </div>
 
-            {error && <Alert variant="danger" dismissible onClose={() => setError('')}>{error}</Alert>}
+            {/* ERREURS */}
 
-            {/* Cartes de résumé */}
-            <Row className="mb-4 g-3">
-                <Col lg={3} sm={6}>
-                    <Card className="border-0 shadow-sm bg-primary-subtle text-primary h-100">
-                        <Card.Body className="d-flex align-items-center justify-content-between">
-                            <div>
-                                <h6 className="mb-1">Entreprises (Admins)</h6>
-                                <h4 className="fw-bold mb-0">{stats?.totalAdmins || 0}</h4>
-                            </div>
-                            <iconify-icon icon="solar:shop-2-bold-duotone" style={{ fontSize: '40px', opacity: 0.5 }}></iconify-icon>
-                        </Card.Body>
-                    </Card>
-                </Col>
-                <Col lg={3} sm={6}>
-                    <Card className="border-0 shadow-sm bg-success-subtle text-success h-100">
-                        <Card.Body className="d-flex align-items-center justify-content-between">
-                            <div>
-                                <h6 className="mb-1">Boutiques</h6>
-                                <h4 className="fw-bold mb-0">{stats?.totalBoutiques || 0}</h4>
-                            </div>
-                            <iconify-icon icon="solar:shop-bold-duotone" style={{ fontSize: '40px', opacity: 0.5 }}></iconify-icon>
-                        </Card.Body>
-                    </Card>
-                </Col>
-                <Col lg={3} sm={6}>
-                    <Card className="border-0 shadow-sm bg-warning-subtle text-warning h-100">
-                        <Card.Body className="d-flex align-items-center justify-content-between">
-                            <div>
-                                <h6 className="mb-1">Utilisateurs</h6>
-                                <h4 className="fw-bold mb-0">{stats?.totalUsers || 0}</h4>
-                            </div>
-                            <iconify-icon icon="solar:users-group-two-rounded-bold-duotone" style={{ fontSize: '40px', opacity: 0.5 }}></iconify-icon>
-                        </Card.Body>
-                    </Card>
-                </Col>
-                <Col lg={3} sm={6}>
-                    <Card className="border-0 shadow-sm bg-info-subtle text-info h-100">
-                        <Card.Body className="d-flex align-items-center justify-content-between">
-                            <div>
-                                <h6 className="mb-1">Chiffre d'Affaires Global</h6>
-                                <h4 className="fw-bold mb-0">{formatCurrency(stats?.totalCA)}</h4>
-                            </div>
-                            <iconify-icon icon="solar:wallet-money-bold-duotone" style={{ fontSize: '40px', opacity: 0.5 }}></iconify-icon>
-                        </Card.Body>
-                    </Card>
-                </Col>
+            {errors.length > 0 && (
+                <Alert variant="warning">
+
+                    {errors.map((message, i) => (
+                        <div key={i}>
+                            {message}
+                        </div>
+                    ))}
+
+                </Alert>
+            )}
+
+            {/* STATISTIQUES UTILISATEURS */}
+
+            <Row className="g-3 mb-4">
+
+                <Metric
+                    label="Administrateurs"
+                    value={numberOf(
+                        users,
+                        r => roleOf(r) === 'ADMIN'
+                    )}
+                    icon="solar:shield-user-bold-duotone"
+                    color="primary"
+                />
+
+                <Metric
+                    label="Gérants"
+                    value={numberOf(
+                        users,
+                        r => roleOf(r) === 'MANAGER'
+                    )}
+                    icon="solar:user-rounded-bold-duotone"
+                    color="success"
+                />
+
+                <Metric
+                    label="Caissiers"
+                    value={numberOf(
+                        users,
+                        r => ['CASHIER', 'CAISSIER']
+                            .includes(roleOf(r))
+                    )}
+                    icon="solar:wallet-bold-duotone"
+                    color="secondary"
+                />
+
             </Row>
 
-            {/* Statistiques détaillées */}
-            <Row className="mb-4 g-3">
-                <Col lg={3} sm={6}>
-                    <Card className="border-0 shadow-sm h-100">
-                        <Card.Body>
-                            <h6 className="text-muted">Gérants</h6>
-                            <h4 className="fw-bold">{stats?.totalGerants || 0}</h4>
-                        </Card.Body>
-                    </Card>
-                </Col>
-                <Col lg={3} sm={6}>
-                    <Card className="border-0 shadow-sm h-100">
-                        <Card.Body>
-                            <h6 className="text-muted">Boutiques Marchand</h6>
-                            <h4 className="fw-bold">{stats?.totalMarchands || 0}</h4>
-                        </Card.Body>
-                    </Card>
-                </Col>
-                <Col lg={3} sm={6}>
-                    <Card className="border-0 shadow-sm h-100">
-                        <Card.Body>
-                            <h6 className="text-muted">Boutiques Bar</h6>
-                            <h4 className="fw-bold">{stats?.totalBars || 0}</h4>
-                        </Card.Body>
-                    </Card>
-                </Col>
-                <Col lg={3} sm={6}>
-                    <Card className="border-0 shadow-sm h-100">
-                        <Card.Body>
-                            <h6 className="text-muted">Total Ventes</h6>
-                            <h4 className="fw-bold">{stats?.totalVentes || 0}</h4>
-                        </Card.Body>
-                    </Card>
-                </Col>
-            </Row>
+            {/* DEMANDES D'INSCRIPTION */}
 
-            {/* Liste des entreprises */}
-            <Card className="border-0 shadow-sm rounded-4 overflow-hidden mb-4">
-                <Card.Header className="bg-white py-3">
-                    <h5 className="fw-bold mb-0">Entreprises enregistrées</h5>
-                </Card.Header>
-                <Card.Body className="p-0">
-                    <Table hover responsive className="align-middle mb-0">
-                        <thead className="bg-light">
-                            <tr>
-                                <th className="ps-4 py-3">Nom</th>
-                                <th>Email</th>
-                                <th>Type</th>
-                                <th>Boutiques</th>
-                                <th>Statut</th>
-                                <th className="pe-4">Date</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {(stats?.entreprises || []).map(ent => (
-                                <tr key={ent._id}>
-                                    <td className="ps-4 fw-bold">{ent.nom}</td>
-                                    <td>{ent.email}</td>
-                                    <td>
-                                        {ent.typeCompte === 'Bar' 
-                                            ? <Badge bg="dark">Bar</Badge> 
-                                            : <Badge bg="primary">Marchand</Badge>}
-                                    </td>
-                                    <td>{ent.nbBoutiques || 0}</td>
-                                    <td>
-                                        {ent.active 
-                                            ? <Badge bg="success">Actif</Badge> 
-                                            : <Badge bg="warning" text="dark">En attente</Badge>}
-                                    </td>
-                                    <td className="pe-4">{new Date(ent.createdAt).toLocaleDateString('fr-FR')}</td>
-                                </tr>
-                            ))}
-                            {(stats?.entreprises || []).length === 0 && (
-                                <tr><td colSpan="6" className="text-center py-4 text-muted">Aucune entreprise enregistrée.</td></tr>
-                            )}
-                        </tbody>
-                    </Table>
-                </Card.Body>
-            </Card>
-            {/* Validation des inscriptions Admin en attente */}
-            <Card className="border-0 shadow-sm rounded-4 overflow-hidden mb-4">
-                <Card.Header className="bg-white py-3 d-flex justify-content-between align-items-center">
-                    <h5 className="fw-bold mb-0">📋 Demandes d'inscription Admin</h5>
-                    <Link to="/admin/registrations/pending" className="btn btn-primary">
+            <Card className="sad-panel mb-4 overflow-hidden">
+
+                <Card.Header className="sad-panel-header p-3 d-flex flex-wrap align-items-center justify-content-between gap-2">
+
+                    <h5 className="fw-bold mb-0">
+                        Demandes d'inscription
+                    </h5>
+
+                    <Link
+                        to="/admin/registrations/pending"
+                        className="btn btn-primary"
+                    >
                         Voir et valider les demandes
                     </Link>
+
                 </Card.Header>
-                <Card.Body className="p-0">
-                    <Table hover responsive className="align-middle mb-0">
-                        <thead className="bg-light">
-                            <tr>
-                                <th className="ps-4 py-3">Nom</th>
-                                <th>Email</th>
-                                <th>Entreprise</th>
-                                <th>Date demande</th>
-                                <th className="pe-4">Statut</th>
+
+                <Table
+                    responsive
+                    hover
+                    className="sad-table align-middle mb-0"
+                >
+
+                    <thead className="sad-table-head">
+
+                        <tr>
+                            <th className="ps-4">
+                                Responsable
+                            </th>
+                            <th>Contact</th>
+                            <th>Entreprise</th>
+                            <th>Date</th>
+                            <th>Statut</th>
+                        </tr>
+
+                    </thead>
+
+                    <tbody>
+
+                        {(pending || []).map(row => (
+
+                            <tr
+                                key={
+                                    row.registrationRequestId ??
+                                    row.inscriptionId
+                                }
+                            >
+
+                                <td className="ps-4 fw-semibold">
+
+                                    {row.vcFirstName ??
+                                        row.vcPrenom ??
+                                        ''}
+
+                                    {' '}
+
+                                    {row.vcLastName ??
+                                        row.vcNom ??
+                                        ''}
+
+                                </td>
+
+                                <td>
+
+                                    <div>
+                                        {row.vcEmail || '—'}
+                                    </div>
+
+                                    <small className="text-muted">
+
+                                        {row.vcPhoneNumber ??
+                                            row.vcTelephone ??
+                                            '—'}
+
+                                    </small>
+
+                                </td>
+
+                                <td>
+
+                                    {row.vcCompanyName ??
+                                        row.vcNomEntreprise ??
+                                        row.vcNomEntrepriseDemandee ??
+                                        '—'}
+
+                                </td>
+
+                                <td>
+
+                                    {dateOf(
+                                        row.dtRequestedAt ??
+                                        row.dtCreation
+                                    )}
+
+                                </td>
+
+                                <td>
+
+                                    <Badge
+                                        bg="warning"
+                                        text="dark"
+                                        className="sad-status"
+                                    >
+                                        En attente
+                                    </Badge>
+
+                                </td>
+
                             </tr>
-                        </thead>
-                        <tbody>
-                            {pendingRegistrations.map((reg) => {
-                                const d = reg.dtRequestedAt ? new Date(reg.dtRequestedAt) : null;
-                                return (
-                                    <tr key={reg.registrationRequestId}>
-                                        <td className="ps-4 fw-bold">{reg.vcLastName || ''} {reg.vcFirstName || ''}</td>
-                                        <td>{reg.vcEmail}</td>
-                                        <td>{reg.vcCompanyName}</td>
-                                        <td>{d ? d.toLocaleDateString('fr-FR') : '—'}</td>
-                                        <td className="pe-4"><Badge bg="warning" text="dark">En attente</Badge></td>
-                                    </tr>
-                                );
-                            })}
-                            {pendingRegistrations.length === 0 && (
-                                <tr><td colSpan="5" className="text-center py-4 text-muted">Aucune demande en attente.</td></tr>
-                            )}
-                        </tbody>
-                    </Table>
-                </Card.Body>
+
+                        ))}
+
+                        {!pending?.length && (
+
+                            <tr>
+
+                                <td
+                                    colSpan={5}
+                                    className="text-center text-muted py-4"
+                                >
+
+                                    {loading
+                                        ? 'Chargement...'
+                                        : pending === null
+                                            ? 'Données indisponibles.'
+                                            : 'Aucune demande en attente.'}
+
+                                </td>
+
+                            </tr>
+
+                        )}
+
+                    </tbody>
+
+                </Table>
+
             </Card>
+
         </div>
     );
 };

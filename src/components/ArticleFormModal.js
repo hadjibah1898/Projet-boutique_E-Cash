@@ -1,447 +1,640 @@
 /**
- * @file ArticleFormModal.js
- * @description Modale formulaire de création/édition d'article.
+ * @file M09ArticleFormModal.js
+ * @description Formulaire produit - SQL Server V3.
+ * @module M09
  */
 
-import React, { useMemo } from 'react';
-import { Modal, Form, Row, Col, Button, InputGroup, Badge } from 'react-bootstrap';
+import React, { useState, useEffect, useRef } from "react";
 
-const ArticleFormModal = ({
-    show, 
-    onHide, 
-    editMode, 
-    handleSubmit, 
-    currentArticle, 
-    setCurrentArticle, 
-    handleImageChange, 
-    generateUniqueCode, 
-    handleChange, 
-    fieldErrors, 
-    availableCategories, 
-    handleAddCategory, 
-    boutiques, 
-    fournisseurs, 
-    userRole
-}) => {
-    const prixVenteTTC = useMemo(() => {
-        const ht = parseFloat(currentArticle.prixVente) || 0;
-        const tva = parseFloat(currentArticle.tva) || 0;
-        return ht * (1 + tva / 100);
-    }, [currentArticle.prixVente, currentArticle.tva]);
+import {
+  Modal,
+  Form,
+  Row,
+  Col,
+  Button,
+  InputGroup,
+  Alert,
+  Spinner,
+} from "react-bootstrap";
 
-    return (
-        <Modal show={show} onHide={onHide} size="lg" centered>
-            <Modal.Header closeButton className="bg-light">
-                <Modal.Title className="fw-bold">
-                    {editMode ? (
-                        <><iconify-icon icon="solar:pen-new-square-bold" className="me-2 align-middle text-primary"></iconify-icon> Modifier l'Article</>
-                    ) : (
-                        <><iconify-icon icon="solar:add-circle-bold" className="me-2 align-middle text-success"></iconify-icon> Nouvel Article</>
-                    )}
-                </Modal.Title>
-            </Modal.Header>
-            <Form onSubmit={handleSubmit}>
-                <Modal.Body className="p-4">
-                    <Form.Group className="mb-4">
-                        <Form.Label className="fw-bold text-muted small text-uppercase">Image du produit</Form.Label>
-                        <div className="d-flex align-items-center gap-3">
-                            <div 
-                                className="bg-light rounded-4 d-flex align-items-center justify-content-center overflow-hidden border shadow-sm"
-                                style={{ width: '100px', height: '100px' }}
-                            >
-                                {currentArticle.image ? (
-                                    <img src={currentArticle.image} alt="Aperçu" className="img-fluid h-100 w-100" style={{ objectFit: 'cover' }} />
-                                ) : (
-                                    <iconify-icon icon="solar:camera-linear" style={{ fontSize: '32px' }} className="text-muted"></iconify-icon>
-                                )}
-                            </div>
-                            <div className="flex-grow-1">
-                                <Form.Control 
-                                    type="file" 
-                                    accept="image/*" 
-                                    capture="environment" 
-                                    onChange={handleImageChange}
-                                    className="rounded-pill shadow-sm"
-                                />
-                                <Form.Text className="text-muted small ps-2">Capturez une photo (mobile) ou choisissez un fichier.</Form.Text>
-                                {currentArticle.image && (
-                                    <Button variant="link" size="sm" className="text-danger p-0 d-block mt-1 ps-2" onClick={() => setCurrentArticle({ ...currentArticle, image: '' })}>
-                                        Supprimer l'image
-                                    </Button>
-                                )}
-                            </div>
-                        </div>
-                    </Form.Group>
+const isActive = (value) => value === true || value === 1;
 
-                    <Row className="g-3">
-                        <Col md={4}>
-                            <Form.Group className="mb-3">
-                                <Form.Label className="fw-bold text-muted small text-uppercase">Code Article (Référence)</Form.Label>
-                                <InputGroup className="shadow-sm rounded-pill overflow-hidden">
-                                    <Form.Control
-                                        type="text"
-                                        name="code"
-                                        value={currentArticle.code}
-                                        onChange={handleChange}
-                                        isInvalid={!!fieldErrors.code}
-                                        placeholder="Ex: REF-001"
-                                        className="border-end-0"
-                                    />
-                                    {/* 🟢 CORRECTION : type="button" ajouté */}
-                                    <Button 
-                                        type="button"
-                                        variant="outline-secondary" 
-                                        className="border-start-0" 
-                                        onClick={() => setCurrentArticle(prev => ({ ...prev, code: generateUniqueCode() }))}
-                                    >
-                                        <iconify-icon icon="solar:magic-wand-bold-duotone" className="me-1"></iconify-icon>
-                                        Générer
-                                    </Button>
-                                    <Form.Control.Feedback type="invalid" className="ps-3">
-                                        {fieldErrors.code}
-                                    </Form.Control.Feedback>
-                                </InputGroup>
-                            </Form.Group>
-                        </Col>
-                        <Col md={6}>
-                            <Form.Group className="mb-3">
-                                <Form.Label className="fw-bold text-muted small text-uppercase">Catégorie</Form.Label>
-                                <InputGroup className="shadow-sm rounded-pill overflow-hidden">
-                                    <Form.Select
-                                        name="categorie"
-                                        value={currentArticle.categorie || 'Divers'}
-                                        onChange={handleChange}
-                                        isInvalid={!!fieldErrors.categorie}
-                                        required
-                                        className="border-end-0"
-                                    >
-                                        {/* 🟢 CORRECTION : spread pour éviter de muter le state */}
-                                        {[...availableCategories].sort().map(cat => (
-                                            <option key={cat} value={cat}>{cat}</option>
-                                        ))}
-                                    </Form.Select>
-                                    {/* 🟢 CORRECTION : type="button" ajouté */}
-                                    <Button 
-                                        type="button"
-                                        variant="outline-primary" 
-                                        className="border-start-0"
-                                        onClick={handleAddCategory}
-                                        title="Ajouter une nouvelle catégorie"
-                                    >
-                                        <iconify-icon icon="solar:add-circle-bold" style={{ verticalAlign: 'middle' }}></iconify-icon>
-                                    </Button>
-                                </InputGroup>
-                                {fieldErrors.categorie && (
-                                    <div className="text-danger small mt-1 ps-3">{fieldErrors.categorie}</div>
-                                )}
-                            </Form.Group>
-                        </Col>
-                    </Row>
-
-                    <Form.Group className="mb-3">
-                        <Form.Label className="fw-bold text-muted small text-uppercase">Nom de l'article</Form.Label>
-                        <Form.Control
-                            type="text"
-                            name="nom"
-                            value={currentArticle.nom}
-                            onChange={handleChange}
-                            isInvalid={!!fieldErrors.nom}
-                            required
-                            placeholder="Désignation du produit..."
-                            className="rounded-pill shadow-sm"
-                        />
-                        <Form.Control.Feedback type="invalid" className="ps-3">
-                            {fieldErrors.nom}
-                        </Form.Control.Feedback>
-                    </Form.Group>
-
-                    <Row className="g-3">
-                        <Col md={6}>
-                            <Form.Group className="mb-3">
-                                <Form.Label className="fw-bold text-muted small text-uppercase">Boutique</Form.Label>
-                                <Form.Select
-                                    name="boutique"
-                                    value={currentArticle.boutique?.storeId || currentArticle.boutique?._id || currentArticle.boutique || ''}
-                                    onChange={handleChange}
-                                    isInvalid={!!fieldErrors.boutique}
-                                    required
-                                    disabled={userRole !== 'Admin'}
-                                    className="rounded-pill shadow-sm"
-                                >
-                                    <option value="">Sélectionner une boutique</option>
-                                    {(boutiques || []).map(boutique => (
-                                        <option key={boutique.storeId || boutique._id} value={boutique.storeId || boutique._id}>
-                                            {boutique.type === 'Bar' && 'BAR : '}
-                                            {boutique.type === 'Centrale' && 'CENTRALE : '}
-                                            {boutique.type === 'Secondaire' && 'BOUTIQUE : '}
-                                            {boutique.nom || boutique.vcStoreName}
-                                        </option>
-                                    ))}
-                                </Form.Select>
-                                <Form.Control.Feedback type="invalid" className="ps-3">
-                                    {fieldErrors.boutique}
-                                </Form.Control.Feedback>
-                            </Form.Group>
-                        </Col>
-                        <Col md={6}>
-                            <Form.Group className="mb-3">
-                                <Form.Label className="fw-bold text-muted small text-uppercase">Fournisseur</Form.Label>
-                                <Form.Select
-                                    name="fournisseur"
-                                    value={currentArticle.fournisseur?._id || currentArticle.fournisseur || ''}
-                                    onChange={handleChange}
-                                    disabled={userRole !== 'Admin'}
-                                    className="rounded-pill shadow-sm"
-                                >
-                                    <option value="">Sélectionner un fournisseur</option>
-                                    {(fournisseurs || []).map(fournisseur => (
-                                        <option key={fournisseur._id || fournisseur.supplierId} value={fournisseur._id || fournisseur.supplierId}>
-                                            {fournisseur.nom || fournisseur.vcSupplierName}
-                                        </option>
-                                    ))}
-                                </Form.Select>
-                            </Form.Group>
-                        </Col>
-                    </Row>
-
-                    <Row className="g-3">
-                        <Col md={6}>
-                            <Form.Group className="mb-3">
-                                <Form.Label className="fw-bold text-muted small text-uppercase">Prix d'achat (GNF)</Form.Label>
-                                <InputGroup className="shadow-sm rounded-pill overflow-hidden">
-                                    <Form.Control
-                                        type="number"
-                                        name="prixAchat"
-                                        value={currentArticle.prixAchat}
-                                        onChange={handleChange}
-                                        min="0"
-                                        step="0.01"
-                                        isInvalid={!!fieldErrors.prixAchat}
-                                        required
-                                    />
-                                    <InputGroup.Text className="bg-light">GNF</InputGroup.Text>
-                                    <Form.Control.Feedback type="invalid" className="ps-3">
-                                        {fieldErrors.prixAchat}
-                                    </Form.Control.Feedback>
-                                </InputGroup>
-                            </Form.Group>
-                        </Col>
-                        <Col md={4}>
-                            <Form.Group className="mb-3">
-                                <Form.Label className="fw-bold text-muted small text-uppercase">Prix de vente HT (GNF)</Form.Label>
-                                <InputGroup className="shadow-sm rounded-pill overflow-hidden">
-                                    <Form.Control
-                                        type="number"
-                                        name="prixVente"
-                                        value={currentArticle.prixVente}
-                                        onChange={handleChange}
-                                        min="0"
-                                        step="0.01"
-                                        isInvalid={!!fieldErrors.prixVente}
-                                        required
-                                    />
-                                    <InputGroup.Text className="bg-light">GNF</InputGroup.Text>
-                                    <Form.Control.Feedback type="invalid" className="ps-3">
-                                        {fieldErrors.prixVente}
-                                    </Form.Control.Feedback>
-                                </InputGroup>
-                            </Form.Group>
-                        </Col>
-                        <Col md={4}>
-                            <Form.Group className="mb-3">
-                                <Form.Label className="fw-bold text-primary small text-uppercase">Prix de vente TTC</Form.Label>
-                                <InputGroup className="shadow-sm rounded-pill overflow-hidden border border-primary border-opacity-25">
-                                    <Form.Control
-                                        type="text"
-                                        value={prixVenteTTC.toLocaleString('fr-FR', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
-                                        disabled
-                                        className="bg-primary bg-opacity-10 fw-bold text-primary border-0"
-                                    />
-                                    <InputGroup.Text className="bg-primary text-white border-0 small fw-bold">TTC</InputGroup.Text>
-                                </InputGroup>
-                            </Form.Group>
-                        </Col>
-                    </Row>
-
-                    <Row className="g-3">
-                        <Col md={6}>
-                            <Form.Group className="mb-3">
-                                <Form.Label className="fw-bold text-muted small text-uppercase">Quantité initiale</Form.Label>
-                                <Form.Control
-                                    type="number"
-                                    name="quantite"
-                                    value={currentArticle.quantite}
-                                    onChange={handleChange}
-                                    disabled={editMode}
-                                    isInvalid={!!fieldErrors.quantite}
-                                    min="0"
-                                    required
-                                    className="rounded-pill shadow-sm"
-                                />
-                                <Form.Control.Feedback type="invalid" className="ps-3">
-                                    {fieldErrors.quantite}
-                                </Form.Control.Feedback>
-                            </Form.Group>
-                        </Col>
-                        
-                        {/* 🟢 CORRECTION : Date de péremption affichée uniquement à la création */}
-                        {!editMode && (
-                            <Col md={6}>
-                                <Form.Group className="mb-3">
-                                    <Form.Label className="fw-bold text-muted small text-uppercase">Date de péremption (Lot initial)</Form.Label>
-                                    <Form.Control
-                                        type="date"
-                                        name="datePeremption"
-                                        value={currentArticle.datePeremption ? currentArticle.datePeremption.split('T')[0] : ''}
-                                        onChange={handleChange}
-                                        min={new Date().toISOString().split('T')[0]}
-                                        className="rounded-pill shadow-sm"
-                                    />
-                                    <Form.Text className="text-muted small ps-2">
-                                        En modification, la date se gère lot par lot via le bouton "Gérer les lots".
-                                    </Form.Text>
-                                </Form.Group>
-                            </Col>
-                        )}
-                    </Row>
-
-                    <Form.Group className="mb-3">
-                        <Form.Label className="fw-bold text-muted small text-uppercase">Seuil d'alerte stock</Form.Label>
-                        <Form.Control
-                            type="number"
-                            name="seuilAlerte"
-                            value={currentArticle.seuilAlerte}
-                            onChange={handleChange}
-                            min="0"
-                            disabled={userRole !== 'Admin'}
-                            className="rounded-pill shadow-sm"
-                        />
-                        <Form.Text className="text-muted small ps-2">Quantité critique pour les alertes (Défaut: 10).</Form.Text>
-                    </Form.Group>
-
-                    <Form.Group className="mb-3">
-                        <Form.Label className="fw-bold text-muted small text-uppercase">Notes Internes / Description</Form.Label>
-                        <Form.Control as="textarea" rows={2} name="description" value={currentArticle.description || ''} onChange={handleChange} placeholder="Informations privées pour le gérant..." className="rounded-4 shadow-sm" />
-                    </Form.Group>
-
-                    {/* Section Promotion & Remise (Admin Uniquement) */}
-                    {userRole === 'Admin' && (
-                        <div className="border-top pt-4 mt-4">
-                            <h6 className="text-primary fw-bold mb-3 d-flex align-items-center">
-                                <iconify-icon icon="solar:tag-price-bold-duotone" className="me-2"></iconify-icon>
-                                Gestion Promotions & Remises
-                            </h6>
-                            <Row className="g-3 align-items-end">
-                                <Col md={6}>
-                                    <Form.Group className="mb-3">
-                                        <Form.Label className="fw-bold text-muted small text-uppercase">Promotion (%)</Form.Label>
-                                        <InputGroup className="shadow-sm rounded-pill overflow-hidden">
-                                            <Form.Control
-                                                type="number"
-                                                name="promo"
-                                                value={currentArticle.promo}
-                                                onChange={handleChange}
-                                                min="0"
-                                                max="100"
-                                            />
-                                            <InputGroup.Text className="bg-light">%</InputGroup.Text>
-                                        </InputGroup>
-                                    </Form.Group>
-                                </Col>
-                                <Col md={6}>
-                                    <Form.Group className="mb-3">
-                                        <Form.Check 
-                                            type="switch"
-                                            id="promo-switch"
-                                            label="Activer la promotion"
-                                            name="promoActive"
-                                            checked={currentArticle.promoActive}
-                                            onChange={handleChange}
-                                            className="fw-bold text-muted small text-uppercase"
-                                        />
-                                    </Form.Group>
-                                </Col>
-                            </Row>
-                            {currentArticle.promoActive && (
-                                <Row className="g-3 mb-3">
-                                    <Col md={6}>
-                                        <Form.Label className="fw-bold text-muted small text-uppercase">Date début</Form.Label>
-                                        <Form.Control 
-                                            type="date" 
-                                            name="dateDebutPromo" 
-                                            value={currentArticle.dateDebutPromo ? currentArticle.dateDebutPromo.split('T')[0] : ''} 
-                                            onChange={handleChange} 
-                                            className="rounded-pill shadow-sm"
-                                        />
-                                    </Col>
-                                    <Col md={6}>
-                                        <Form.Label className="fw-bold text-muted small text-uppercase">Date fin</Form.Label>
-                                        <Form.Control 
-                                            type="date" 
-                                            name="dateFinPromo" 
-                                            value={currentArticle.dateFinPromo ? currentArticle.dateFinPromo.split('T')[0] : ''} 
-                                            onChange={handleChange}
-                                            min={currentArticle.dateDebutPromo ? currentArticle.dateDebutPromo.split('T')[0] : ''} 
-                                            className="rounded-pill shadow-sm"
-                                        />
-                                    </Col>
-                                </Row>
-                            )}
-                            <Form.Group className="mb-3">
-                                <Form.Label className="fw-bold text-muted small text-uppercase d-flex align-items-center justify-content-between">
-                                    Remise exceptionnelle (%) 
-                                    {currentArticle.remiseEnAttente?.valeur > 0 && (
-                                        <div className="d-flex gap-1">
-                                            <Badge bg="success" className="cursor-pointer d-flex align-items-center"
-                                                onClick={() => setCurrentArticle({
-                                                    ...currentArticle, 
-                                                    remise: currentArticle.remiseEnAttente.valeur,
-                                                    remiseEnAttente: null
-                                                })}
-                                                title="Accepter la demande"
-                                            >
-                                                <iconify-icon icon="solar:check-circle-bold" className="me-1"></iconify-icon>
-                                                Accepter {currentArticle.remiseEnAttente.valeur}%
-                                            </Badge>
-                                            <Badge bg="danger" className="cursor-pointer d-flex align-items-center"
-                                                onClick={() => setCurrentArticle({
-                                                    ...currentArticle, 
-                                                    remiseEnAttente: null 
-                                                })}
-                                                title="Refuser la demande"
-                                            >
-                                                <iconify-icon icon="solar:close-circle-bold" className="me-1"></iconify-icon>
-                                                Refuser
-                                            </Badge>
-                                        </div>
-                                    )}
-                                </Form.Label>
-                                <InputGroup className="shadow-sm rounded-pill overflow-hidden">
-                                    <Form.Control
-                                        type="number"
-                                        name="remise"
-                                        value={currentArticle.remise}
-                                        onChange={handleChange}
-                                        min="0"
-                                        max="100"
-                                        placeholder="Saisir pour valider une remise..."
-                                    />
-                                    <InputGroup.Text className="bg-light">%</InputGroup.Text>
-                                </InputGroup>
-                                <Form.Text className="text-muted small ps-2">S'applique si aucune promotion n'est active.</Form.Text>
-                            </Form.Group>
-                        </div>
-                    )}
-                </Modal.Body>
-                <Modal.Footer className="bg-light border-0 py-3">
-                    <Button variant="secondary" className="rounded-pill px-4 fw-bold" onClick={onHide}>Annuler</Button>
-                    <Button variant="primary" type="submit" className="rounded-pill px-4 fw-bold shadow-sm">
-                        {editMode ? 'Mettre à jour' : 'Créer l\'article'}
-                    </Button>
-                </Modal.Footer>
-            </Form>
-        </Modal>
-    );
+const FAMILY_LABELS = {
+  COMPTAGE: "Comptage",
+  CONDITIONNEMENT: "Conditionnement",
+  POIDS: "Poids",
+  VOLUME: "Volume",
+  LONGUEUR: "Longueur",
 };
 
-export default ArticleFormModal;
+const M09ArticleFormModal = ({
+  show = false,
+  onHide,
+  editMode = false,
+  currentProduct,
+  formData,
+  setFormData,
+  onSave,
+  categories = [],
+  unitesMesure = [],
+  boutiques = [],
+  userRole = "",
+}) => {
+  const data = formData ?? {};
+  const product = currentProduct ?? {};
+
+  const [mode, setMode] = useState("none");
+  const [quantity, setQuantity] = useState("");
+  const [cost, setCost] = useState("");
+  const [expiry, setExpiry] = useState("");
+  const emptyLot = () => ({ quantite: "", cout: "", peremption: "" });
+  const [lots, setLots] = useState(() => [emptyLot(), emptyLot()]);
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const submittingRef = useRef(false);
+
+  const role = String(userRole).trim().toUpperCase();
+
+  const canManage = ["ADMIN", "MANAGER"].includes(role);
+
+  useEffect(() => {
+    if (show) {
+      setError("");
+    }
+  }, [show]);
+
+  // ==========================================
+  // CATÉGORIES
+  // ==========================================
+
+  const availableCategories = (
+    Array.isArray(categories) ? categories : []
+  ).filter(
+    (category) =>
+      isActive(category.btActif) ||
+      (editMode &&
+        String(category.categorieProduitId) ===
+          String(data.categorieProduitId)),
+  );
+
+  // ==========================================
+  // UNITÉS DE MESURE
+  // ==========================================
+
+  const groupedUnits = (Array.isArray(unitesMesure) ? [...unitesMesure] : [])
+    .filter((unit) => isActive(unit.btActif))
+    .sort((a, b) => Number(a.iOrdreTri) - Number(b.iOrdreTri))
+    .reduce((groups, unit) => {
+      const family = unit.vcFamille || "Autres";
+
+      if (!groups[family]) {
+        groups[family] = [];
+      }
+
+      groups[family].push(unit);
+
+      return groups;
+    }, {});
+
+  // ==========================================
+  // BOUTIQUE
+  // ==========================================
+
+  const selectedBoutiqueId = product.boutiqueId ?? data.boutiqueId;
+
+  const selectedBoutique = (Array.isArray(boutiques) ? boutiques : []).find(
+    (boutique) =>
+      String(boutique.boutiqueId ?? boutique.storeId ?? boutique._id) ===
+      String(selectedBoutiqueId),
+  );
+
+  const boutiqueName =
+    selectedBoutique?.vcNomBoutique ??
+    selectedBoutique?.vcStoreName ??
+    selectedBoutique?.nom ??
+    "";
+
+  // ==========================================
+  // MODIFICATION DES CHAMPS
+  // ==========================================
+
+  const handleChange = (event) => {
+    if (!canManage || saving) return;
+
+    const { name, value } = event.target;
+
+    if (typeof setFormData !== "function") {
+      setError("Formulaire non connecté.");
+      return;
+    }
+
+    setFormData((previous) => ({
+      ...previous,
+      [name]: value,
+    }));
+
+    setError("");
+  };
+
+  // ==========================================
+  // VALIDATION
+  // ==========================================
+
+  const validateForm = () => {
+    if (!String(data.vcCodeProduit ?? "").trim()) {
+      return "Le code du produit est obligatoire.";
+    }
+
+    if (!String(data.vcNomProduit ?? "").trim()) {
+      return "Le nom du produit est obligatoire.";
+    }
+
+    const categoryId = Number(data.categorieProduitId);
+
+    if (!Number.isInteger(categoryId) || categoryId <= 0) {
+      return "Sélectionnez une catégorie.";
+    }
+
+    const price = Number(data.dcPrixVente);
+
+    if (
+      data.dcPrixVente == null ||
+      data.dcPrixVente === "" ||
+      !Number.isFinite(price) ||
+      price < 0
+    ) {
+      return "Le prix de vente est invalide.";
+    }
+
+    const threshold = Number(data.dcSeuilAlerteDefaut);
+
+    if (
+      data.dcSeuilAlerteDefaut == null ||
+      data.dcSeuilAlerteDefaut === "" ||
+      !Number.isFinite(threshold) ||
+      threshold < 0
+    ) {
+      return "Le seuil d'alerte est invalide.";
+    }
+
+    if (data.uniteMesureId != null && data.uniteMesureId !== "") {
+      const unitId = Number(data.uniteMesureId);
+
+      if (!Number.isInteger(unitId) || unitId <= 0) {
+        return "Unité de mesure invalide.";
+      }
+    }
+
+    return null;
+  };
+
+  // ==========================================
+  // ENREGISTREMENT
+  // ==========================================
+
+  const handleSubmit = async (event) => {
+    event.preventDefault();
+
+    if (!canManage || submittingRef.current) {
+      return;
+    }
+
+    const validationError = validateForm();
+
+    if (validationError) {
+      setError(validationError);
+      return;
+    }
+
+    if (typeof onSave !== "function") {
+      setError("Fonction d'enregistrement indisponible.");
+      return;
+    }
+
+    try {
+      submittingRef.current = true;
+      setSaving(true);
+      setError("");
+
+      const stock = {};
+      const today = new Date().toISOString().slice(0, 10);
+      const number = (value, positive) => {
+        const n = Number(value);
+        if (String(value).trim() === "" || !Number.isFinite(n) || n < 0 || (positive && n === 0))
+          throw new Error(positive ? "Quantité invalide." : "Coût d’achat invalide.");
+        return n;
+      };
+      const date = (value) => {
+        if (!value || value <= today) throw new Error("La date de péremption doit être future.");
+        return value;
+      };
+      if (!editMode && mode !== "none") {
+        if (mode === "lots") {
+          if (lots.length < 2) throw new Error("Ajoutez au moins deux lots.");
+          const dates = new Set();
+          stock.lotsJson = lots.map(lot => {
+            const peremption = date(lot.peremption);
+            if (dates.has(peremption)) throw new Error("Les dates des lots doivent être distinctes.");
+            dates.add(peremption);
+            return { quantite: number(lot.quantite, true), cout: number(lot.cout, false), peremption };
+          });
+        } else {
+          stock.dcQuantiteInitiale = number(quantity, true);
+          stock.dcCoutInitial = number(cost, false);
+          stock.dtPeremptionInitiale = mode === "expiry" ? date(expiry) : null;
+        }
+      }
+      await onSave(event, stock);
+    } catch (err) {
+      setError(
+        err.response?.data?.message ||
+          err.message ||
+          "Erreur lors de l'enregistrement.",
+      );
+    } finally {
+      submittingRef.current = false;
+      setSaving(false);
+    }
+  };
+
+  const handleClose = () => {
+    if (!submittingRef.current) {
+      setError("");
+      onHide?.();
+    }
+  };
+
+  // ==========================================
+  // INTERFACE
+  // ==========================================
+
+  return (
+    <Modal
+      show={show}
+      onHide={handleClose}
+      size="lg"
+      centered
+      backdrop={saving ? "static" : true}
+      keyboard={!saving}
+    >
+      <Modal.Header closeButton={!saving} className="bg-body-tertiary text-body">
+        <Modal.Title className="fw-bold">
+          <iconify-icon
+            icon="solar:box-bold-duotone"
+            className="me-2 text-primary"
+          />
+
+          {!canManage
+            ? "Détails du produit"
+            : editMode
+              ? "Modifier le produit"
+              : "Nouveau produit"}
+        </Modal.Title>
+      </Modal.Header>
+
+      <Form onSubmit={handleSubmit}>
+        <Modal.Body className="p-4">
+          {error && (
+            <Alert variant="danger" dismissible onClose={() => setError("")}>
+              {error}
+            </Alert>
+          )}
+
+          {!canManage && (
+            <Alert variant="info">Accès en consultation uniquement.</Alert>
+          )}
+
+          {boutiqueName && (
+            <Form.Group className="mb-3">
+              <Form.Label className="fw-bold">Boutique</Form.Label>
+
+              <Form.Control
+                value={boutiqueName}
+                readOnly
+                className="bg-body-tertiary text-body"
+              />
+            </Form.Group>
+          )}
+
+          <fieldset disabled={!canManage || saving}>
+            {/* IMAGE */}
+
+            <Form.Group className="mb-4">
+              <Form.Label className="fw-bold">Image du produit</Form.Label>
+
+              <div className="d-flex align-items-center gap-3">
+                <div
+                  className="border rounded-3 bg-body-tertiary d-flex align-items-center justify-content-center overflow-hidden"
+                  style={{
+                    width: 90,
+                    height: 90,
+                    flexShrink: 0,
+                  }}
+                >
+                  {data.vcUrlImage ? (
+                    <img
+                      src={data.vcUrlImage}
+                      alt="Produit"
+                      className="w-100 h-100"
+                      style={{
+                        objectFit: "cover",
+                      }}
+                    />
+                  ) : (
+                    <iconify-icon
+                      icon="solar:camera-linear"
+                      className="text-muted"
+                      style={{ fontSize: 32 }}
+                    />
+                  )}
+                </div>
+
+                <div className="flex-grow-1">
+                  <Form.Control
+                    type="text"
+                    name="vcUrlImage"
+                    value={data.vcUrlImage ?? ""}
+                    onChange={handleChange}
+                    placeholder="URL de l'image"
+                  />
+
+                  <Form.Text muted>Adresse de l'image du produit.</Form.Text>
+                </div>
+              </div>
+            </Form.Group>
+
+            {/* CODE ET CODE-BARRES */}
+
+            <Row className="g-3 mb-3">
+              <Col md={6}>
+                <Form.Group>
+                  <Form.Label className="fw-bold">Code produit *</Form.Label>
+
+                  <Form.Control
+                    name="vcCodeProduit"
+                    value={data.vcCodeProduit ?? ""}
+                    onChange={handleChange}
+                    placeholder="Référence du produit"
+                    required
+                  />
+                </Form.Group>
+              </Col>
+
+              <Col md={6}>
+                <Form.Group>
+                  <Form.Label className="fw-bold">Code-barres</Form.Label>
+
+                  <Form.Control
+                    name="vcCodeBarre"
+                    value={data.vcCodeBarre ?? ""}
+                    onChange={handleChange}
+                    placeholder="Code-barres"
+                  />
+                </Form.Group>
+              </Col>
+            </Row>
+
+            {/* NOM */}
+
+            <Form.Group className="mb-3">
+              <Form.Label className="fw-bold">Nom du produit *</Form.Label>
+
+              <Form.Control
+                name="vcNomProduit"
+                value={data.vcNomProduit ?? ""}
+                onChange={handleChange}
+                placeholder="Nom du produit"
+                required
+              />
+            </Form.Group>
+
+            {/* CATÉGORIE ET UNITÉ */}
+
+            <Row className="g-3 mb-3">
+              <Col md={6}>
+                <Form.Group>
+                  <Form.Label className="fw-bold">Catégorie *</Form.Label>
+
+                  <Form.Select
+                    name="categorieProduitId"
+                    value={data.categorieProduitId ?? ""}
+                    onChange={handleChange}
+                    required
+                  >
+                    <option value="">Sélectionner une catégorie</option>
+
+                    {availableCategories.map((category) => (
+                      <option
+                        key={category.categorieProduitId}
+                        value={category.categorieProduitId}
+                      >
+                        {category.vcNomCategorie}
+
+                        {!isActive(category.btActif) && " (Désactivée)"}
+                      </option>
+                    ))}
+                  </Form.Select>
+
+                  {availableCategories.length === 0 && (
+                    <Form.Text className="text-warning">
+                      Aucune catégorie disponible.
+                    </Form.Text>
+                  )}
+                </Form.Group>
+              </Col>
+
+              <Col md={6}>
+                <Form.Group>
+                  <Form.Label className="fw-bold">Unité de mesure</Form.Label>
+
+                  <Form.Select
+                    name="uniteMesureId"
+                    value={data.uniteMesureId ?? ""}
+                    onChange={handleChange}
+                  >
+                    <option value="">Sélectionner une unité</option>
+
+                    {Object.entries(groupedUnits).map(([family, units]) => (
+                      <optgroup
+                        key={family}
+                        label={FAMILY_LABELS[family] || family}
+                      >
+                        {units.map((unit) => (
+                          <option
+                            key={unit.uniteMesureId}
+                            value={unit.uniteMesureId}
+                          >
+                            {unit.vcUniteMesure}
+
+                            {unit.vcSymbole ? ` (${unit.vcSymbole})` : ""}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </Form.Select>
+
+                  {Object.keys(groupedUnits).length === 0 && (
+                    <Form.Text className="text-warning">
+                      Aucune unité de mesure chargée.
+                    </Form.Text>
+                  )}
+                </Form.Group>
+              </Col>
+            </Row>
+
+            {/* PRIX ET SEUIL */}
+
+            <Row className="g-3 mb-3">
+              <Col md={6}>
+                <Form.Group>
+                  <Form.Label className="fw-bold">Prix de vente *</Form.Label>
+
+                  <InputGroup>
+                    <Form.Control
+                      type="number"
+                      name="dcPrixVente"
+                      value={data.dcPrixVente ?? ""}
+                      onChange={handleChange}
+                      min="0"
+                      step="0.01"
+                      required
+                    />
+
+                    <InputGroup.Text>GNF</InputGroup.Text>
+                  </InputGroup>
+                </Form.Group>
+              </Col>
+
+              <Col md={6}>
+                <Form.Group>
+                  <Form.Label className="fw-bold">Seuil d'alerte</Form.Label>
+
+                  <Form.Control
+                    type="number"
+                    name="dcSeuilAlerteDefaut"
+                    value={data.dcSeuilAlerteDefaut ?? ""}
+                    onChange={handleChange}
+                    min="0"
+                    step="0.001"
+                    required
+                  />
+                </Form.Group>
+              </Col>
+            </Row>
+
+            {/* DESCRIPTION */}
+
+            <Form.Group className="mb-3">
+              <Form.Label className="fw-bold">Description</Form.Label>
+
+              <Form.Control
+                as="textarea"
+                rows={3}
+                name="vcDescription"
+                value={data.vcDescription ?? ""}
+                onChange={handleChange}
+                placeholder="Description du produit..."
+              />
+            </Form.Group>
+          </fieldset>
+
+          {/* INFORMATIONS DU STOCK */}
+
+          {editMode && (
+            <div className="border-top pt-3 mt-4">
+              <h6 className="fw-bold text-primary">Informations du stock</h6>
+
+              <Row className="g-3">
+                <Col md={6}>
+                  <Form.Group>
+                    <Form.Label>Quantité disponible</Form.Label>
+
+                    <Form.Control
+                      value={product.dcQuantiteDisponible ?? "Non renseignée"}
+                      readOnly
+                      className="bg-body-tertiary text-body"
+                    />
+                  </Form.Group>
+                </Col>
+
+                <Col md={6}>
+                  <Form.Group>
+                    <Form.Label>Statut</Form.Label>
+
+                    <Form.Control
+                      value={
+                        isActive(product.btActif)
+                          ? "Actif"
+                          : product.btActif === false || product.btActif === 0
+                            ? "Désactivé"
+                            : "Non renseigné"
+                      }
+                      readOnly
+                      className="bg-body-tertiary text-body"
+                    />
+                  </Form.Group>
+                </Col>
+              </Row>
+            </div>
+          )}
+
+          {!editMode && canManage && (
+            <fieldset disabled={saving} className="border rounded p-3 mt-3">
+              <Form.Label className="fw-bold">Stock initial</Form.Label>
+              <Form.Select value={mode} onChange={e => setMode(e.target.value)} className="mb-3">
+                <option value="none">Sans stock initial</option>
+                <option value="simple">Stock initial sans péremption</option>
+                <option value="expiry">Stock initial avec péremption</option>
+                <option value="lots">Plusieurs lots avec péremption</option>
+              </Form.Select>
+              {(mode === "simple" || mode === "expiry") && <Row className="g-3">
+                <Col md={6}><Form.Label>Quantité *</Form.Label><Form.Control type="number" min="0.001" step="0.001" required value={quantity} onChange={e => setQuantity(e.target.value)} /></Col>
+                <Col md={6}><Form.Label>Coût unitaire (GNF) *</Form.Label><Form.Control type="number" min="0" step="0.01" required value={cost} onChange={e => setCost(e.target.value)} /></Col>
+                {mode === "expiry" && <Col><Form.Label>Péremption *</Form.Label><Form.Control type="date" required value={expiry} onChange={e => setExpiry(e.target.value)} /></Col>}
+              </Row>}
+              {mode === "lots" && <>
+                {lots.map((lot, i) => <div key={i} className="border rounded p-3 mb-2">
+                  <strong>Lot {i + 1}</strong>
+                  <Row className="g-2">
+                    {[["quantite", "Quantité *", "number", "0.001", "0.001"], ["cout", "Coût unitaire (GNF) *", "number", "0", "0.01"], ["peremption", "Péremption *", "date", undefined, undefined]].map(([name, label, type, min, step]) => <Col md={4} key={name}><Form.Label>{label}</Form.Label><Form.Control required type={type} min={min} step={step} value={lot[name]} onChange={e => setLots(prev => prev.map((l, j) => j === i ? {...l, [name]: e.target.value} : l))} /></Col>)}
+                  </Row>
+                  {lots.length > 2 && <Button type="button" variant="outline-danger" size="sm" className="mt-2" onClick={() => setLots(prev => prev.filter((_, j) => j !== i))}>Retirer</Button>}
+                </div>)}
+                <Button type="button" variant="outline-primary" onClick={() => setLots(prev => [...prev, emptyLot()])}>+ Ajouter un lot</Button>
+              </>}
+              {mode === "simple" && <Form.Text>Aucune date de péremption ne sera envoyée.</Form.Text>}
+            </fieldset>
+          )}
+        </Modal.Body>
+
+        <Modal.Footer className="bg-body-tertiary text-body">
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={handleClose}
+            disabled={saving}
+          >
+            {canManage ? "Annuler" : "Fermer"}
+          </Button>
+
+          {canManage && (
+            <Button type="submit" variant="primary" disabled={saving}>
+              {saving ? (
+                <>
+                  <Spinner animation="border" size="sm" className="me-2" />
+                  Enregistrement...
+                </>
+              ) : editMode ? (
+                "Mettre à jour"
+              ) : (
+                "Créer le produit"
+              )}
+            </Button>
+          )}
+        </Modal.Footer>
+      </Form>
+    </Modal>
+  );
+};
+
+export default M09ArticleFormModal;

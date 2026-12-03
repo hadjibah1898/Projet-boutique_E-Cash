@@ -51,11 +51,11 @@ const CashiersView = () => {
   const [loading, setLoading] = useState(true);
 
   const [showModal, setShowModal] = useState(false);
-  const [editMode, setEditMode] = useState(false);
-  const [currentCashierId, setCurrentCashierId] = useState(null);
+  const editMode = false;
 
   const [formData, setFormData] = useState({
     nom: '',
+    prenom: '',
     email: '',
     password: ''
   });
@@ -64,11 +64,8 @@ const CashiersView = () => {
   const [successMessage, setSuccessMessage] = useState('');
   const [submitLoading, setSubmitLoading] = useState(false);
 
-  const [showToggleModal, setShowToggleModal] = useState(false);
-  const [selectedCashier, setSelectedCashier] = useState(null);
-  const [toggleLoading, setToggleLoading] = useState(false);
 
-  const boutiqueId = localStorage.getItem('boutiqueId');
+  const boutiqueId = localStorage.getItem('storeId') || localStorage.getItem('boutiqueId');
 
   // =====================================================
   // CHARGEMENT DES CAISSIERS
@@ -79,29 +76,31 @@ const CashiersView = () => {
       setLoading(true);
 
       const res = await authAPI.getUsers({});
-      const data = res.data || res;
+      const data = res?.data ?? res;
+      if (!Array.isArray(data)) throw new Error("Format de liste invalide.");
 
       const cashiersList = Array.isArray(data)
         ? data.filter((u) => {
-            const userBoutiqueId = u.boutique?._id || u.boutique;
+            const userBoutiqueId = u.storeId ?? u.boutique?._id;
 
             return (
-              u.role === 'Caissier' &&
+              ['CASHIER', 'CAISSIER'].includes(String(u.roleCode || u.role).toUpperCase()) &&
               userBoutiqueId &&
               userBoutiqueId.toString() === boutiqueId
             );
           })
         : [];
 
-      console.log('Caissiers chargés:', cashiersList);
+
 
       setCashiers(cashiersList);
     } catch (err) {
       console.error('Erreur chargement caissiers:', err);
 
+      setCashiers([]);
       setError(
         err.response?.data?.message ||
-        'Erreur lors du chargement des caissiers.'
+        err.message || 'Erreur lors du chargement des caissiers.'
       );
     } finally {
       setLoading(false);
@@ -116,90 +115,22 @@ const CashiersView = () => {
   // MODALE CRÉATION / MODIFICATION
   // =====================================================
 
-  const handleOpenModal = (cashier = null) => {
+  const handleOpenModal = () => {
     setError('');
-
-    if (cashier) {
-      setEditMode(true);
-      setCurrentCashierId(cashier._id);
-
-      setFormData({
-        nom: cashier.nom || '',
-        email: cashier.email || '',
-        password: ''
-      });
-    } else {
-      setEditMode(false);
-      setCurrentCashierId(null);
-
-      setFormData({
-        nom: '',
-        email: '',
-        password: ''
-      });
-    }
-
+    setFormData({nom: '', prenom: '', email: '', password: ''});
     setShowModal(true);
   };
 
   const handleCloseModal = () => {
     setShowModal(false);
-    setEditMode(false);
-    setCurrentCashierId(null);
+
 
     setFormData({
       nom: '',
+      prenom: '',
       email: '',
       password: ''
     });
-  };
-
-  // =====================================================
-  // ACTIVATION / DÉSACTIVATION
-  // =====================================================
-
-  const handleOpenToggleModal = (cashier) => {
-    setSelectedCashier(cashier);
-    setShowToggleModal(true);
-  };
-
-  const handleToggleActive = async () => {
-    if (!selectedCashier) return;
-
-    setToggleLoading(true);
-    setError('');
-
-    try {
-      const newStatus = !selectedCashier.active;
-
-      await authAPI.updateManager(selectedCashier._id, {
-        active: newStatus
-      });
-
-      setSuccessMessage(
-        newStatus
-          ? `Compte de ${selectedCashier.nom} activé avec succès !`
-          : `Compte de ${selectedCashier.nom} désactivé avec succès !`
-      );
-
-      setShowToggleModal(false);
-      setSelectedCashier(null);
-
-      await fetchCashiers();
-
-      setTimeout(() => setSuccessMessage(''), 3000);
-    } catch (err) {
-      console.error('Erreur changement statut caissier:', err);
-
-      setError(
-        err.response?.data?.message ||
-        "Erreur lors du changement de statut du caissier."
-      );
-
-      setShowToggleModal(false);
-    } finally {
-      setToggleLoading(false);
-    }
   };
 
   // =====================================================
@@ -209,47 +140,25 @@ const CashiersView = () => {
   const handleSubmit = async (e) => {
     e.preventDefault();
 
-    if (!editMode && !boutiqueId) {
+    if (!boutiqueId) {
       setError(
         "Erreur : Votre compte gérant n'est pas rattaché à une boutique."
       );
       return;
     }
 
+    if (submitLoading) return;
     setSubmitLoading(true);
     setError('');
 
     try {
-      if (editMode) {
-        const payload = {
-          nom: formData.nom,
-          email: formData.email
-        };
-
-        if (formData.password && formData.password.trim() !== '') {
-          payload.password = formData.password;
-        }
-
-        await authAPI.updateManager(currentCashierId, payload);
-
-        setSuccessMessage('Caissier modifié avec succès !');
-      } else {
-        const payload = {
-          nom: formData.nom,
-          email: formData.email,
-          password: formData.password,
-          role: 'Caissier',
-          boutique: boutiqueId
-        };
-
-        console.log('Payload création caissier:', payload);
-
-        const result = await authAPI.createCashier(payload);
-
-        console.log('Résultat création:', result);
-
-        setSuccessMessage('Caissier créé avec succès !');
-      }
+      await authAPI.createCashier({
+        nom: formData.nom.trim(),
+        prenom: formData.prenom.trim(),
+        email: formData.email.trim(),
+        password: formData.password
+      });
+      setSuccessMessage('Caissier créé avec succès !');
 
       handleCloseModal();
 
@@ -257,7 +166,7 @@ const CashiersView = () => {
 
       setTimeout(() => setSuccessMessage(''), 3000);
     } catch (err) {
-      console.error('Erreur détaillée:', err);
+
 
       const errorMsg =
         err.response?.data?.message ||
@@ -351,7 +260,7 @@ const CashiersView = () => {
 
       {/* LISTE DES CAISSIERS */}
 
-      {cashiers.length === 0 ? (
+      {cashiers.length === 0 && error ? null : cashiers.length === 0 ? (
         <Card className="border-0 shadow-sm">
           <Card.Body className="text-center py-5">
 
@@ -389,7 +298,6 @@ const CashiersView = () => {
                   <th>Rôle</th>
                   <th>Statut</th>
                   <th>Date de création</th>
-                  <th className="text-end pe-4">Actions</th>
                 </tr>
               </thead>
 
@@ -442,7 +350,7 @@ const CashiersView = () => {
                       <Badge
                         bg={cashier.active ? 'success' : 'warning'}
                       >
-                        {cashier.active ? 'Actif' : 'En attente'}
+                        {cashier.active ? 'Actif' : 'Inactif'}
                       </Badge>
                     </td>
 
@@ -450,56 +358,6 @@ const CashiersView = () => {
 
                     <td>
                       {formatCreationDate(cashier)}
-                    </td>
-
-                    {/* ACTIONS */}
-
-                    <td className="text-end pe-4">
-                      <div className="d-flex gap-2 justify-content-end">
-
-                        <Button
-                          variant="outline-primary"
-                          size="sm"
-                          className="rounded-pill px-3"
-                          onClick={() => handleOpenModal(cashier)}
-                          title="Modifier ce caissier"
-                        >
-                          <iconify-icon
-                            icon="solar:pen-new-square-linear"
-                            className="me-1"
-                          />
-
-                          Modifier
-                        </Button>
-
-                        <Button
-                          variant={
-                            cashier.active
-                              ? 'outline-warning'
-                              : 'outline-success'
-                          }
-                          size="sm"
-                          className="rounded-pill px-3"
-                          onClick={() => handleOpenToggleModal(cashier)}
-                          title={
-                            cashier.active
-                              ? 'Désactiver ce caissier'
-                              : 'Activer ce caissier'
-                          }
-                        >
-                          <iconify-icon
-                            icon={
-                              cashier.active
-                                ? 'solar:lock-keyhole-minimalistic-linear'
-                                : 'solar:check-circle-linear'
-                            }
-                            className="me-1"
-                          />
-
-                          {cashier.active ? 'Désactiver' : 'Activer'}
-                        </Button>
-
-                      </div>
                     </td>
 
                   </tr>
@@ -515,7 +373,7 @@ const CashiersView = () => {
 
       <Modal
         show={showModal}
-        onHide={handleCloseModal}
+        onHide={() => !submitLoading && handleCloseModal()}
         centered
       >
         <Form onSubmit={handleSubmit}>
@@ -537,6 +395,7 @@ const CashiersView = () => {
 
           <Modal.Body>
 
+            {error && <Alert variant="danger">{error}</Alert>}
             {!editMode && (
               <Alert variant="info" className="mb-3">
                 <small>
@@ -551,11 +410,25 @@ const CashiersView = () => {
               </Alert>
             )}
 
+            {/* PRÉNOM */}
+
+            <Form.Group className="mb-3">
+              <Form.Label>Prénom <span className="text-danger">*</span></Form.Label>
+              <Form.Control
+                type="text"
+                value={formData.prenom}
+                onChange={(e) => setFormData({ ...formData, prenom: e.target.value })}
+                required
+                maxLength={50}
+                placeholder="Ex: Jean"
+              />
+            </Form.Group>
+
             {/* NOM */}
 
             <Form.Group className="mb-3">
               <Form.Label>
-                Nom Complet <span className="text-danger">*</span>
+                Nom <span className="text-danger">*</span>
               </Form.Label>
 
               <Form.Control
@@ -568,7 +441,8 @@ const CashiersView = () => {
                   })
                 }
                 required
-                placeholder="Ex: Jean Dupont"
+                maxLength={50}
+                placeholder="Ex: Dupont"
               />
             </Form.Group>
 
@@ -617,18 +491,18 @@ const CashiersView = () => {
                     password: e.target.value
                   })
                 }
+                minLength={8}
                 required={!editMode}
                 placeholder={
                   editMode
                     ? 'Nouveau mot de passe (optionnel)'
-                    : 'Mot de passe temporaire'
+                    : 'Mot de passe'
                 }
               />
 
               {!editMode && (
                 <Form.Text className="text-muted">
-                  Le caissier devra changer ce mot de passe
-                  à sa première connexion.
+                  Au moins 8 caractères, maximum 72 octets.
                 </Form.Text>
               )}
             </Form.Group>
@@ -675,100 +549,6 @@ const CashiersView = () => {
 
           </Modal.Footer>
         </Form>
-      </Modal>
-
-      {/* MODALE ACTIVATION / DÉSACTIVATION */}
-
-      <Modal
-        show={showToggleModal}
-        onHide={() =>
-          !toggleLoading && setShowToggleModal(false)
-        }
-        centered
-      >
-        <Modal.Header closeButton>
-          <Modal.Title>
-            <iconify-icon
-              icon={
-                selectedCashier?.active
-                  ? 'solar:lock-keyhole-minimalistic-bold-duotone'
-                  : 'solar:check-circle-bold-duotone'
-              }
-              className="me-2"
-            />
-
-            {selectedCashier?.active
-              ? 'Désactiver le caissier'
-              : 'Activer le caissier'}
-          </Modal.Title>
-        </Modal.Header>
-
-        <Modal.Body>
-
-          {selectedCashier?.active ? (
-            <Alert variant="warning" className="mb-0">
-              Voulez-vous vraiment <strong>désactiver</strong> le compte
-              de <strong>{selectedCashier?.nom}</strong>
-              {' '}({selectedCashier?.email}) ?
-
-              <div className="mt-2">
-                <small>
-                  Il ne pourra plus se connecter jusqu'à sa réactivation.
-                </small>
-              </div>
-            </Alert>
-          ) : (
-            <Alert variant="success" className="mb-0">
-              Voulez-vous vraiment <strong>activer</strong> le compte
-              de <strong>{selectedCashier?.nom}</strong>
-              {' '}({selectedCashier?.email}) ?
-
-              <div className="mt-2">
-                <small>
-                  Il pourra de nouveau se connecter à sa caisse.
-                </small>
-              </div>
-            </Alert>
-          )}
-
-        </Modal.Body>
-
-        <Modal.Footer>
-
-          <Button
-            variant="secondary"
-            onClick={() => setShowToggleModal(false)}
-            disabled={toggleLoading}
-          >
-            Annuler
-          </Button>
-
-          <Button
-            variant={
-              selectedCashier?.active
-                ? 'warning'
-                : 'success'
-            }
-            onClick={handleToggleActive}
-            disabled={toggleLoading}
-          >
-            {toggleLoading ? (
-              <>
-                <Spinner
-                  as="span"
-                  animation="border"
-                  size="sm"
-                  className="me-2"
-                />
-
-                Traitement...
-              </>
-            ) : (
-              selectedCashier?.active ? 'Désactiver' : 'Activer'
-            )}
-          </Button>
-
-        </Modal.Footer>
       </Modal>
 
     </div>

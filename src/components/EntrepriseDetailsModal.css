@@ -1,0 +1,11 @@
+/* Styles limités à la fiche entreprise. */
+.edm-modal .modal-content { color: var(--bs-body-color, #212529); background: var(--bs-body-bg, #fff); }
+.edm-modal .edm-hero { background: linear-gradient(120deg, #0d6efd, #0845a5); color: #fff; padding: 1.25rem; border-radius: .8rem; overflow-wrap: anywhere; }
+.edm-modal .edm-building { font-size: 2.5rem; }
+.edm-modal .edm-metric, .edm-modal .edm-info { border: 1px solid var(--bs-border-color, #dee2e6); border-radius: .65rem; }
+.edm-modal .edm-metric { padding: 1rem; }
+.edm-modal .edm-metric iconify-icon { color: #0d6efd; font-size: 1.6rem; }
+.edm-modal .edm-info > div:has(dt) { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem; padding: .75rem 1rem; border-bottom: 1px solid var(--bs-border-color, #dee2e6); }
+.edm-modal .edm-info > div:last-child { border-bottom: 0; }
+.edm-modal .edm-info dt { font-weight: 500; }
+.edm-modal .edm-info dd { margin: 0; overflow-wrap: anywhere; min-width: 0; }

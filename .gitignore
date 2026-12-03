@@ -17,12 +17,35 @@ V12/
 V13/
 v33/
 v34/
-.env/
+/.env
 .env.production
 .scripts/
 .build/.log/
 *.old
+# Secrets
+.env.*
+!.env.example
 
+# Archives et sauvegardes
+*.zip
+*.bak
+*.backup
+*.bundle
+
+# Logs
+*.log
+logs/
+
+# Fichiers générés
+coverage/
+
+# Éditeurs
+.vscode/
+.idea/
+
+# Système
+.DS_Store
+Thumbs.db
 
 
 

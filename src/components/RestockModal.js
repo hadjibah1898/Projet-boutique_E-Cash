@@ -10,7 +10,7 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import logo from '../assets/logo.png';
 
-const RestockModal = ({ show, onHide, onSuccess }) => {
+const RestockModal = ({ show, onHide, onSuccess, sourceStoreId }) => {
     const [boutiques, setBoutiques] = useState([]);
     const [centralShop, setCentralShop] = useState(null);
     const [restockTargetId, setRestockTargetId] = useState('');
@@ -28,14 +28,14 @@ const RestockModal = ({ show, onHide, onSuccess }) => {
         setLoading(true);
         try {
             const boutiques = await boutiqueAPI.getAll();
-            const centrale = boutiques.find(b => b.type === 'Centrale');
+            const centrale = boutiques.find(b => String(b.boutiqueId ?? b._id) === String(sourceStoreId) && ['CENTRALE','MAGASIN_PRINCIPAL','STORE'].includes(String(b.vcCodeTypeBoutique ?? b.type).toUpperCase()));
             setBoutiques(boutiques);
             setCentralShop(centrale);
 
             if (centrale) {
-                const articlesRes = await articleAPI.getAll();
+                const articlesRes = await articleAPI.getAll({ storeId: sourceStoreId, limit: 0 });
                 const allArticles = (Array.isArray(articlesRes) ? articlesRes : (Array.isArray(articlesRes.data) ? articlesRes.data : []));
-                const shopArticles = allArticles.filter(a => (a.boutique?._id || a.boutique) === centrale._id);
+                const shopArticles = allArticles.filter(a => String(a.boutiqueId ?? a.boutique?._id ?? a.boutique) === String(sourceStoreId));
                 setCentralShopArticles(shopArticles);
             }
         } catch (err) {
@@ -43,7 +43,7 @@ const RestockModal = ({ show, onHide, onSuccess }) => {
         } finally {
             setLoading(false);
         }
-    }, [show]);
+    }, [show, sourceStoreId]);
 
     useEffect(() => {
         fetchData();
@@ -143,7 +143,8 @@ const RestockModal = ({ show, onHide, onSuccess }) => {
         try {
             // ✅ CORRECTION : On envoie sourceId et vcCarrierName
             const res = await articleAPI.restock({ 
-                sourceId: centralShop._id, 
+                sourceId: Number(sourceStoreId),
+                storeId: Number(sourceStoreId), 
                 targetId: restockTargetId, 
                 articles: articlesPayload,
                 vcCarrierName: nomTransporteur
@@ -288,7 +289,7 @@ const RestockModal = ({ show, onHide, onSuccess }) => {
                                 required
                             >
                                 <option value="">Sélectionner une boutique secondaire...</option>
-                                {boutiques.filter(b => b.type !== 'Centrale').map(b => <option key={b._id} value={b._id}>{b.nom}</option>)}
+                                {boutiques.filter(b => ['SECONDAIRE','SECONDARY'].includes(String(b.vcCodeTypeBoutique ?? b.type).toUpperCase()) && String(b._id) !== String(sourceStoreId)).map(b => <option key={b._id} value={b._id}>{b.nom}</option>)}
                             </Form.Select>
                         </Form.Group>
                     </Modal.Body>
